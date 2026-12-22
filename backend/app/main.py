@@ -1,10 +1,44 @@
+
+from pathlib import Path
+
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from app.api.necklace import router as necklace_router
 
 app = FastAPI(
     title="Virtual Jewellery Try-On System",
-    description="Backend APIs for jewellery product management",
+    description="Backend APIs for jewellery product management and virtual try-on",
     version="1.0.0"
 )
+
+# Allow your React frontend to communicate with FastAPI
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Generated jewellery images folder
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+GENERATED_DIR = BACKEND_DIR / "generated"
+GENERATED_DIR.mkdir(parents=True, exist_ok=True)
+
+# Serve processed necklace PNG images
+app.mount(
+    "/generated",
+    StaticFiles(directory=GENERATED_DIR),
+    name="generated"
+)
+
+# Register necklace processing API
+app.include_router(necklace_router)
 
 
 @app.get("/")
@@ -29,4 +63,3 @@ def test_database():
         "database": db_name,
         "message": "PostgreSQL Connected Successfully"
     }
-
