@@ -1,8 +1,71 @@
 
+import { useState } from "react";
+import RingTryOn from "./components/RingTryOn";
 import NecklaceTryOn from "./components/NecklaceTryOn";
 
+type TryOnView = "ring" | "necklace";
+
 function App() {
-  return <NecklaceTryOn />;
+  const [view, setView] = useState<TryOnView>("ring");
+
+  return (
+    <div
+      style={{
+        minHeight: "100vh",
+        background: "#0f1014",
+        color: "#f4f5f7",
+      }}
+    >
+      <nav
+        aria-label="Jewellery try-on mode"
+        style={{
+          display: "flex",
+          justifyContent: "center",
+          gap: 8,
+          padding: "12px 16px 0",
+          borderBottom: "1px solid rgba(255,255,255,0.06)",
+          background: "#13151c",
+        }}
+      >
+        <button
+          onClick={() => setView("ring")}
+          style={{
+            background: "transparent",
+            border: "none",
+            borderBottom:
+              view === "ring" ? "2px solid #dfba69" : "2px solid transparent",
+            color: view === "ring" ? "#f4f5f7" : "#8b92a2",
+            padding: "8px 16px 10px",
+            fontSize: "0.9rem",
+            fontWeight: view === "ring" ? 600 : 500,
+            cursor: "pointer",
+          }}
+        >
+          Ring Try-On
+        </button>
+        <button
+          onClick={() => setView("necklace")}
+          style={{
+            background: "transparent",
+            border: "none",
+            borderBottom:
+              view === "necklace"
+                ? "2px solid #dfba69"
+                : "2px solid transparent",
+            color: view === "necklace" ? "#f4f5f7" : "#8b92a2",
+            padding: "8px 16px 10px",
+            fontSize: "0.9rem",
+            fontWeight: view === "necklace" ? 600 : 500,
+            cursor: "pointer",
+          }}
+        >
+          Necklace Try-On (Legacy)
+        </button>
+      </nav>
+
+      {view === "ring" ? <RingTryOn /> : <NecklaceTryOn />}
+    </div>
+  );
 }
 
 export default App;

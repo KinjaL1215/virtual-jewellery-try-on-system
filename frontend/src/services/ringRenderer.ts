@@ -1,0 +1,932 @@
+import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import {
+  METAL_FINISHES,
+  type FingerMetrics,
+  type MetalFinish,
+  type RingDesignId,
+} from "../types/ring";
+
+export interface RingUpdateParams {
+  metrics: FingerMetrics;
+  viewportWidth: number;
+  viewportHeight: number;
+  manualScale: number;
+}
+
+/**
+ * Three.js 3D Ring Renderer with realistic PBR lighting, metallic materials,
+ * GLB/GLTF model loading, and depth-based finger-ring occlusion.
+ *
+ * Coordinate convention:
+ * - Orthographic camera mapped 1:1 to canvas pixels (origin at center, +X right, +Y up).
+ * - Ring local space:
+ *     - Cylinder hole axis (finger axis) = local +Y
+ *     - Center gemstone / front crown faces local +Z
+ *     - Inner radius = 1.0 unit (scaled directly to detected finger half-width)
+ */
+export class RingRenderer {
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.OrthographicCamera;
+  private envRT: THREE.WebGLRenderTarget;
+  private rootGroup: THREE.Group;
+  private ringAnchor: THREE.Group;
+  private occluderMesh: THREE.Mesh;
+  private contactShadowGroup: THREE.Group;
+  private currentRingModel: THREE.Group | null = null;
+  private customRingTemplate: THREE.Group | null = null;
+  private metalMaterial: THREE.MeshPhysicalMaterial;
+  private gemMaterial: THREE.MeshPhysicalMaterial;
+  private accentGemMaterial: THREE.MeshPhysicalMaterial;
+  private yellowGemMaterial: THREE.MeshPhysicalMaterial;
+  private pinkGemMaterial: THREE.MeshPhysicalMaterial;
+  private whiteProngMaterial: THREE.MeshPhysicalMaterial;
+  private currentDesignId: RingDesignId = "yellow-trilogy";
+  private currentFinish: MetalFinish = "gold";
+  private width = 1;
+  private height = 1;
+  private gltfLoader = new GLTFLoader();
+  private textureLoader = new THREE.TextureLoader();
+  private photoTextures = new Map<string, THREE.Texture>();
+  private onAssetLoaded?: () => void;
+
+  constructor(canvas: HTMLCanvasElement, onAssetLoaded?: () => void) {
+    this.onAssetLoaded = onAssetLoaded;
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      premultipliedAlpha: false,
+      preserveDrawingBuffer: true, // Needed for PNG snapshot export
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.clear(true, true, true);
+
+    this.scene = new THREE.Scene();
+
+    // Procedural studio environment for crisp metallic reflections (no external HDR required)
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRT = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRT.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
+
+    // Orthographic camera matching pixel space so 3D ring aligns precisely with 2D landmarks
+    this.camera = new THREE.OrthographicCamera(-320, 320, 240, -240, -2000, 2000);
+    this.camera.position.set(0, 0, 800);
+    this.camera.lookAt(0, 0, 0);
+
+    this.setupLights();
+
+    // Shared PBR materials
+    this.metalMaterial = this.createMetalMaterial(this.currentFinish);
+    this.gemMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      metalness: 0.05,
+      roughness: 0.02,
+      transmission: 0.88,
+      ior: 2.417, // Diamond refractive index
+      thickness: 0.9,
+      reflectivity: 1.0,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      envMapIntensity: 2.4,
+      attenuationColor: new THREE.Color(0xf4f8ff),
+      attenuationDistance: 1.4,
+    });
+    this.accentGemMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff,
+      metalness: 0.08,
+      roughness: 0.04,
+      transmission: 0.82,
+      ior: 2.417,
+      thickness: 0.4,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 2.2,
+    });
+    // Fancy canary yellow radiant diamond (matches image.png)
+    this.yellowGemMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xf7e06d,
+      metalness: 0.12,
+      roughness: 0.03,
+      transmission: 0.72,
+      ior: 2.417,
+      thickness: 1.1,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      envMapIntensity: 2.5,
+      attenuationColor: new THREE.Color(0xe6be2e),
+      attenuationDistance: 0.9,
+      emissive: new THREE.Color(0x524008),
+      emissiveIntensity: 0.28,
+    });
+    // Fancy peach/pink radiant diamond (matches image copy.png)
+    this.pinkGemMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xf7a48e,
+      metalness: 0.12,
+      roughness: 0.03,
+      transmission: 0.74,
+      ior: 2.417,
+      thickness: 1.1,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.02,
+      envMapIntensity: 2.5,
+      attenuationColor: new THREE.Color(0xe3725b),
+      attenuationDistance: 0.95,
+      emissive: new THREE.Color(0x592218),
+      emissiveIntensity: 0.26,
+    });
+    // White-gold / platinum prong material for white side diamonds
+    this.whiteProngMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xdce0e5,
+      metalness: 0.96,
+      roughness: 0.15,
+      clearcoat: 0.25,
+      envMapIntensity: 1.6,
+    });
+
+    this.rootGroup = new THREE.Group();
+    this.rootGroup.visible = false;
+    this.scene.add(this.rootGroup);
+
+    // Depth-writing invisible cylinder matching the finger.
+    // Rendered first (renderOrder = 0) so the back half of the ring is occluded by the finger.
+    const occluderGeo = new THREE.CylinderGeometry(1.0, 1.0, 6.2, 48, 1, false);
+    const occluderMat = new THREE.MeshBasicMaterial({
+      colorWrite: false,
+      depthWrite: true,
+      side: THREE.FrontSide,
+    });
+    this.occluderMesh = new THREE.Mesh(occluderGeo, occluderMat);
+    this.occluderMesh.renderOrder = 0;
+    this.rootGroup.add(this.occluderMesh);
+
+    // Subtle soft dark contact band under the ring to ground it against the skin
+    this.contactShadowGroup = this.createContactShadow();
+    this.contactShadowGroup.renderOrder = 1;
+    this.rootGroup.add(this.contactShadowGroup);
+
+    // Ring anchor rotates around the finger and renders after occluder
+    this.ringAnchor = new THREE.Group();
+    this.ringAnchor.renderOrder = 2;
+    this.rootGroup.add(this.ringAnchor);
+
+    this.setDesign(this.currentDesignId);
+  }
+
+  private setupLights(): void {
+    const ambient = new THREE.AmbientLight(0xffffff, 0.55);
+    this.scene.add(ambient);
+
+    const keyLight = new THREE.DirectionalLight(0xfffaf0, 2.2);
+    keyLight.position.set(220, 320, 500);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    this.scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0xdce8ff, 1.0);
+    fillLight.position.set(-280, -120, 380);
+    this.scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xffffff, 1.25);
+    rimLight.position.set(0, 220, -280);
+    this.scene.add(rimLight);
+  }
+
+  private createMetalMaterial(finish: MetalFinish): THREE.MeshPhysicalMaterial {
+    const spec = METAL_FINISHES[finish];
+    return new THREE.MeshPhysicalMaterial({
+      color: spec.color,
+      metalness: spec.metalness,
+      roughness: spec.roughness,
+      clearcoat: spec.clearcoat,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: spec.envMapIntensity,
+    });
+  }
+
+  private createContactShadow(): THREE.Group {
+    const group = new THREE.Group();
+    // Use a softly feathered vertical gradient so there are NEVER hard dark edges on the skin
+    const gradCanvas = document.createElement("canvas");
+    gradCanvas.width = 4;
+    gradCanvas.height = 64;
+    const gctx = gradCanvas.getContext("2d");
+    if (gctx) {
+      const grad = gctx.createLinearGradient(0, 0, 0, 64);
+      grad.addColorStop(0.0, "rgba(0,0,0,0)");
+      grad.addColorStop(0.28, "rgba(26,14,8,0.10)");
+      grad.addColorStop(0.5, "rgba(26,14,8,0.16)");
+      grad.addColorStop(0.72, "rgba(26,14,8,0.10)");
+      grad.addColorStop(1.0, "rgba(0,0,0,0)");
+      gctx.fillStyle = grad;
+      gctx.fillRect(0, 0, 4, 64);
+    }
+    const shadowTex = new THREE.CanvasTexture(gradCanvas);
+    const shadowGeo = new THREE.CylinderGeometry(1.012, 1.012, 0.48, 48, 1, true);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const mesh = new THREE.Mesh(shadowGeo, shadowMat);
+    mesh.renderOrder = 1;
+    group.add(mesh);
+    return group;
+  }
+
+  /**
+   * Builds a smooth comfort-fit ring shank with inner radius = 1.0 along the Y axis.
+   */
+  private buildComfortBand(
+    bandHalfHeight: number,
+    thickness: number,
+    segments = 72
+  ): THREE.Mesh {
+    const innerR = 0.99;
+    const outerR = innerR + thickness;
+
+    // 2D cross-section profile revolved around Y axis
+    const pts: THREE.Vector2[] = [];
+    const profileSteps = 16;
+    for (let i = 0; i <= profileSteps; i++) {
+      const t = (i / profileSteps) * Math.PI * 2;
+      // Slightly flattened inner wall (comfort fit) + domed outer face
+      const rNorm = Math.cos(t);
+      const yNorm = Math.sin(t);
+      const r =
+        rNorm >= 0
+          ? innerR + thickness * 0.42 + thickness * 0.58 * rNorm
+          : innerR + thickness * 0.42 + thickness * 0.42 * rNorm;
+      const y = yNorm * bandHalfHeight;
+      pts.push(new THREE.Vector2(r, y));
+    }
+
+    const geo = new THREE.LatheGeometry(pts, segments);
+    const mesh = new THREE.Mesh(geo, this.metalMaterial);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.renderOrder = 2;
+    void outerR;
+    return mesh;
+  }
+
+  /**
+   * Builds a multi-faceted brilliant-cut gemstone pointing along +Y.
+   */
+  private buildBrilliantDiamond(
+    radius: number,
+    material: THREE.Material = this.gemMaterial
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const crownH = radius * 0.36;
+    const tableR = radius * 0.58;
+    const pavilionH = radius * 0.88;
+
+    const crownGeo = new THREE.CylinderGeometry(tableR, radius, crownH, 8, 1);
+    crownGeo.translate(0, crownH / 2, 0);
+    const crown = new THREE.Mesh(crownGeo, material);
+    crown.renderOrder = 3;
+
+    const pavilionGeo = new THREE.ConeGeometry(radius, pavilionH, 8, 1);
+    pavilionGeo.rotateX(Math.PI);
+    pavilionGeo.translate(0, -pavilionH / 2, 0);
+    const pavilion = new THREE.Mesh(pavilionGeo, material);
+    pavilion.renderOrder = 3;
+
+    // Slight facet offset for authentic sparkle
+    const innerFlash = new THREE.OctahedronGeometry(radius * 0.6, 0);
+    const flashMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.28,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const flash = new THREE.Mesh(innerFlash, flashMat);
+    flash.position.y = crownH * 0.2;
+    flash.renderOrder = 4;
+
+    g.add(crown, pavilion, flash);
+    return g;
+  }
+
+  /**
+   * Builds a 6-prong basket setting facing +Z at outer ring surface.
+   */
+  private buildProngSetting(gemRadius: number, prongCount = 6): THREE.Group {
+    const setting = new THREE.Group();
+
+    const baseGeo = new THREE.TorusGeometry(gemRadius * 0.72, gemRadius * 0.14, 12, 24);
+    baseGeo.rotateX(Math.PI / 2);
+    const base = new THREE.Mesh(baseGeo, this.metalMaterial);
+    base.position.y = -gemRadius * 0.25;
+    base.renderOrder = 2;
+    setting.add(base);
+
+    const prongGeo = new THREE.CylinderGeometry(
+      gemRadius * 0.1,
+      gemRadius * 0.13,
+      gemRadius * 1.15,
+      10
+    );
+
+    for (let i = 0; i < prongCount; i++) {
+      const a = (i / prongCount) * Math.PI * 2;
+      const prong = new THREE.Mesh(prongGeo, this.metalMaterial);
+      const r = gemRadius * 0.92;
+      prong.position.set(
+        Math.cos(a) * r,
+        gemRadius * 0.08,
+        Math.sin(a) * r
+      );
+      prong.lookAt(0, gemRadius * 0.85, 0);
+      prong.rotateX(Math.PI / 2);
+      prong.renderOrder = 2;
+      setting.add(prong);
+
+      // Tiny claw tip
+      const tip = new THREE.Mesh(
+        new THREE.SphereGeometry(gemRadius * 0.11, 10, 10),
+        this.metalMaterial
+      );
+      tip.position.set(
+        Math.cos(a) * gemRadius * 0.84,
+        gemRadius * 0.36,
+        Math.sin(a) * gemRadius * 0.84
+      );
+      tip.renderOrder = 3;
+      setting.add(tip);
+    }
+
+    return setting;
+  }
+
+  /**
+   * Builds a rectangular radiant-cut diamond with chamfered corners pointing along +Z.
+   */
+  private buildRadiantDiamond(
+    width: number,
+    height: number,
+    depth: number,
+    material: THREE.Material
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const hw = width * 0.5;
+    const hh = height * 0.5;
+    const c = Math.min(width, height) * 0.16; // chamfered radiant corners
+
+    const shape = new THREE.Shape();
+    shape.moveTo(-hw + c, -hh);
+    shape.lineTo(hw - c, -hh);
+    shape.lineTo(hw, -hh + c);
+    shape.lineTo(hw, hh - c);
+    shape.lineTo(hw - c, hh);
+    shape.lineTo(-hw + c, hh);
+    shape.lineTo(-hw, hh - c);
+    shape.lineTo(-hw, -hh + c);
+    shape.closePath();
+
+    const crownGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: depth * 0.42,
+      bevelEnabled: true,
+      bevelThickness: depth * 0.16,
+      bevelSize: width * 0.08,
+      bevelSegments: 2,
+    });
+    crownGeo.center();
+    const crown = new THREE.Mesh(crownGeo, material);
+    crown.position.z = depth * 0.12;
+    crown.renderOrder = 3;
+    g.add(crown);
+
+    // Internal crushed-ice radiant sparkle layer
+    const innerGeo = new THREE.BoxGeometry(width * 0.72, height * 0.74, depth * 0.25);
+    const flashMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.26,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const inner = new THREE.Mesh(innerGeo, flashMat);
+    inner.position.z = depth * 0.16;
+    inner.rotation.z = Math.PI / 4;
+    inner.scale.set(0.65, 0.95, 1);
+    inner.renderOrder = 4;
+    g.add(inner);
+
+    // 4 claw prongs gripping the radiant corners
+    const prongGeo = new THREE.SphereGeometry(Math.min(width, height) * 0.11, 12, 12);
+    const cornerOffsets: Array<[number, number]> = [
+      [-hw * 0.88, -hh * 0.86],
+      [hw * 0.88, -hh * 0.86],
+      [hw * 0.88, hh * 0.86],
+      [-hw * 0.88, hh * 0.86],
+    ];
+    for (const [cx, cy] of cornerOffsets) {
+      const claw = new THREE.Mesh(prongGeo, this.metalMaterial);
+      claw.scale.set(0.95, 1.35, 1.25);
+      claw.position.set(cx, cy, depth * 0.28);
+      claw.renderOrder = 4;
+      g.add(claw);
+    }
+
+    return g;
+  }
+
+  /**
+   * Builds a pear-shaped / teardrop diamond pointing along +X (mirror for -X).
+   */
+  private buildPearDiamond(
+    length: number,
+    width: number,
+    depth: number,
+    direction: 1 | -1,
+    material: THREE.Material
+  ): THREE.Group {
+    const g = new THREE.Group();
+    const shape = new THREE.Shape();
+    const hw = width * 0.5;
+    // Rounded belly near 0, pointed tip at direction * length
+    shape.moveTo(0, hw);
+    shape.bezierCurveTo(
+      direction * length * 0.42,
+      hw * 0.98,
+      direction * length * 0.78,
+      hw * 0.34,
+      direction * length,
+      0
+    );
+    shape.bezierCurveTo(
+      direction * length * 0.78,
+      -hw * 0.34,
+      direction * length * 0.42,
+      -hw * 0.98,
+      0,
+      -hw
+    );
+    shape.bezierCurveTo(
+      -direction * length * 0.28,
+      -hw * 0.82,
+      -direction * length * 0.28,
+      hw * 0.82,
+      0,
+      hw
+    );
+
+    const pearGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: depth * 0.38,
+      bevelEnabled: true,
+      bevelThickness: depth * 0.14,
+      bevelSize: width * 0.07,
+      bevelSegments: 2,
+    });
+    pearGeo.translate(-direction * length * 0.32, 0, -depth * 0.19);
+    const mesh = new THREE.Mesh(pearGeo, material);
+    mesh.renderOrder = 3;
+    g.add(mesh);
+
+    // Subtle sparkle glint
+    const glint = new THREE.Mesh(
+      new THREE.OctahedronGeometry(width * 0.24, 0),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    glint.position.set(direction * length * 0.08, 0, depth * 0.26);
+    glint.renderOrder = 4;
+    g.add(glint);
+
+    // Gold tip claw cap at the pointed end of the pear
+    const tipCap = new THREE.Mesh(
+      new THREE.SphereGeometry(width * 0.095, 10, 10),
+      this.metalMaterial
+    );
+    tipCap.position.set(direction * length * 0.68, 0, depth * 0.16);
+    tipCap.renderOrder = 4;
+    g.add(tipCap);
+
+    return g;
+  }
+
+  /**
+   * Builds a photorealistic curved crown mesh from a transparent studio ring PNG,
+   * paired with a real 3D metal band that wraps around the occluded finger cylinder.
+   */
+  private buildPhotoCrownDesign(
+    imageUrl: string,
+    aspectRatio: number,
+    arcSpanRad: number,
+    crownRadius: number,
+    bandHalfHeight: number,
+    bandThickness: number
+  ): THREE.Group {
+    const group = new THREE.Group();
+
+    // Real 3D comfort-fit band that curves behind the finger occluder
+    group.add(this.buildComfortBand(bandHalfHeight, bandThickness));
+
+    // Gently curved cylindrical arc on the front (+Z) of the band holding the real photo cutout
+    const arcWidth = crownRadius * arcSpanRad;
+    const crownHeight = arcWidth / aspectRatio;
+    const thetaStart = -arcSpanRad * 0.5;
+    const shellGeo = new THREE.CylinderGeometry(
+      crownRadius,
+      crownRadius,
+      crownHeight,
+      40,
+      1,
+      true,
+      thetaStart,
+      arcSpanRad
+    );
+    // Notice CylinderGeometry puts theta=0 at +Z, which matches our front-crown convention!
+
+    let texture = this.photoTextures.get(imageUrl);
+    if (!texture) {
+      texture = this.textureLoader.load(imageUrl, () => {
+        if (this.onAssetLoaded) this.onAssetLoaded();
+      });
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+      texture.generateMipmaps = true;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      this.photoTextures.set(imageUrl, texture);
+    }
+
+    // Soft shape-matched shadow using the ring cutout's own alpha channel (zero rectangular box!)
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: texture,
+      color: 0x1a0e06,
+      transparent: true,
+      opacity: 0.16,
+      alphaTest: 0.1,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    const shadowShell = new THREE.Mesh(shellGeo.clone(), shadowMat);
+    shadowShell.scale.set(0.985, 0.99, 0.985);
+    shadowShell.position.y = -0.025;
+    shadowShell.renderOrder = 3;
+    group.add(shadowShell);
+
+    // toneMapped: false keeps the exact studio photo colors, brilliance, and sparkle
+    const photoMat = new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+      alphaTest: 0.05,
+      toneMapped: false,
+      depthWrite: true,
+      side: THREE.FrontSide,
+    });
+    const photoMesh = new THREE.Mesh(shellGeo, photoMat);
+    photoMesh.renderOrder = 4;
+    group.add(photoMesh);
+
+    return group;
+  }
+
+  private buildProceduralDesign(designId: Exclude<RingDesignId, "custom">): THREE.Group {
+    const group = new THREE.Group();
+
+    // Matches user's image.png using the exact high-resolution cutout wrapped on a 3D gold band
+    if (designId === "yellow-trilogy") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/ring_yellow_radiant_front.png",
+        309 / 139,
+        1.70,
+        1.14,
+        0.165,
+        0.145
+      );
+    }
+
+    // Matches user's image copy.png using the exact high-resolution cutout wrapped on a 3D gold band
+    if (designId === "pink-trilogy") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/ring_pink_pear.png",
+        287 / 144,
+        1.76,
+        1.14,
+        0.165,
+        0.145
+      );
+    }
+
+    // Matches user's green heart double-halo ring
+    if (designId === "heart-halo") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/ring_heart_halo.png",
+        282 / 202,
+        1.82,
+        1.15,
+        0.16,
+        0.14
+      );
+    }
+
+    // Matches user's yellow pear bypass pavé ring
+    if (designId === "yellow-pear") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/ring_yellow_pear_front.png",
+        174 / 83,
+        1.94,
+        1.13,
+        0.145,
+        0.135
+      );
+    }
+
+    if (designId === "classic-band") {
+      group.add(this.buildComfortBand(0.24, 0.19));
+      return group;
+    }
+
+    if (designId === "solitaire") {
+      group.add(this.buildComfortBand(0.17, 0.16));
+
+      // Place crown facing +Z (top of finger when looking at back of hand)
+      const head = new THREE.Group();
+      const gemRadius = 0.36;
+      head.position.set(0, 0, 1.32);
+      head.rotateX(Math.PI / 2);
+
+      head.add(this.buildProngSetting(gemRadius, 6));
+      head.add(this.buildBrilliantDiamond(gemRadius));
+      group.add(head);
+
+      // Subtle cathedral shoulders connecting shank to basket
+      for (const side of [-1, 1]) {
+        const shoulder = new THREE.Mesh(
+          new THREE.BoxGeometry(0.14, 0.16, 0.24),
+          this.metalMaterial
+        );
+        shoulder.position.set(side * 0.29, 0, 1.13);
+        shoulder.rotation.y = side * 0.48;
+        shoulder.renderOrder = 2;
+        group.add(shoulder);
+      }
+      return group;
+    }
+
+    if (designId === "halo") {
+      group.add(this.buildComfortBand(0.15, 0.15));
+
+      const head = new THREE.Group();
+      const centerR = 0.28;
+      head.position.set(0, 0, 1.30);
+      head.rotateX(Math.PI / 2);
+
+      head.add(this.buildProngSetting(centerR, 4));
+      head.add(this.buildBrilliantDiamond(centerR));
+
+      // Halo plate + 12 micro accent diamonds
+      const haloPlate = new THREE.Mesh(
+        new THREE.TorusGeometry(0.41, 0.065, 12, 32),
+        this.metalMaterial
+      );
+      haloPlate.rotateX(Math.PI / 2);
+      haloPlate.position.y = -0.02;
+      haloPlate.renderOrder = 2;
+      head.add(haloPlate);
+
+      const accentCount = 12;
+      for (let i = 0; i < accentCount; i++) {
+        const a = (i / accentCount) * Math.PI * 2;
+        const accent = this.buildBrilliantDiamond(0.08, this.accentGemMaterial);
+        accent.position.set(Math.cos(a) * 0.41, 0.04, Math.sin(a) * 0.41);
+        head.add(accent);
+      }
+
+      group.add(head);
+      return group;
+    }
+
+    // Pavé half-eternity band
+    group.add(this.buildComfortBand(0.22, 0.18));
+    const stoneCount = 11;
+    const arcSpan = Math.PI * 0.96;
+    for (let i = 0; i < stoneCount; i++) {
+      const t = (i / (stoneCount - 1)) - 0.5;
+      const theta = t * arcSpan; // 0 = +Z front center
+      const stone = this.buildBrilliantDiamond(0.105, this.accentGemMaterial);
+      const r = 1.18;
+      stone.position.set(Math.sin(theta) * r, 0, Math.cos(theta) * r);
+      stone.lookAt(Math.sin(theta) * (r + 1), 0, Math.cos(theta) * (r + 1));
+      stone.rotateX(Math.PI / 2);
+      group.add(stone);
+    }
+
+    return group;
+  }
+
+  private replaceRingModel(model: THREE.Group): void {
+    if (this.currentRingModel) {
+      this.ringAnchor.remove(this.currentRingModel);
+    }
+    this.currentRingModel = model;
+    this.ringAnchor.add(model);
+  }
+
+  setDesign(designId: RingDesignId): void {
+    this.currentDesignId = designId;
+    if (designId === "custom" && this.customRingTemplate) {
+      this.replaceRingModel(this.customRingTemplate.clone(true));
+      this.applyMetalFinish(this.currentFinish);
+      return;
+    }
+    const safeId = designId === "custom" ? "solitaire" : designId;
+    this.replaceRingModel(this.buildProceduralDesign(safeId));
+    this.applyMetalFinish(this.currentFinish);
+  }
+
+  setMetalFinish(finish: MetalFinish): void {
+    this.currentFinish = finish;
+    this.applyMetalFinish(finish);
+  }
+
+  private applyMetalFinish(finish: MetalFinish): void {
+    const spec = METAL_FINISHES[finish];
+    this.metalMaterial.color.setHex(spec.color);
+    this.metalMaterial.metalness = spec.metalness;
+    this.metalMaterial.roughness = spec.roughness;
+    this.metalMaterial.clearcoat = spec.clearcoat;
+    this.metalMaterial.envMapIntensity = spec.envMapIntensity;
+    this.metalMaterial.needsUpdate = true;
+
+    // Also update metallic meshes inside a custom GLB/GLTF ring if loaded
+    if (this.currentDesignId === "custom" && this.currentRingModel) {
+      this.currentRingModel.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          const mat = child.material;
+          if (
+            mat instanceof THREE.MeshStandardMaterial &&
+            mat.metalness > 0.45 &&
+            !(mat instanceof THREE.MeshPhysicalMaterial && mat.transmission > 0)
+          ) {
+            mat.color.setHex(spec.color);
+            mat.metalness = spec.metalness;
+            mat.roughness = Math.min(mat.roughness, spec.roughness + 0.08);
+            mat.envMapIntensity = spec.envMapIntensity;
+            mat.needsUpdate = true;
+          }
+        }
+      });
+    }
+  }
+
+  /**
+   * Loads a user-provided .glb or .gltf ring file, auto-centers it, normalizes
+   * its outer radius to fit our unit finger cylinder, and renders it.
+   */
+  async loadCustomGLTF(file: File): Promise<void> {
+    const url = URL.createObjectURL(file);
+    try {
+      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        this.gltfLoader.load(
+          url,
+          (data) => resolve(data),
+          undefined,
+          (err) => reject(err)
+        );
+      });
+
+      const container = new THREE.Group();
+      const raw = gltf.scene;
+
+      // Normalize bounding box so the ring wraps cleanly around a unit-radius finger
+      const box = new THREE.Box3().setFromObject(raw);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      const maxDim = Math.max(size.x, size.y, size.z) || 1;
+      // Assume average ring outer diameter ~ 1.24 * inner diameter (radius 1.0 -> diameter 2.48)
+      const scaleFactor = 2.48 / maxDim;
+
+      raw.position.sub(center);
+      raw.scale.setScalar(scaleFactor);
+
+      // Ensure proper render ordering so finger occlusion still applies
+      raw.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+          child.renderOrder = 2;
+        }
+      });
+
+      container.add(raw);
+      this.customRingTemplate = container;
+      this.setDesign("custom");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  resize(width: number, height: number): void {
+    if (width <= 0 || height <= 0) return;
+    if (this.width === width && this.height === height) return;
+    this.width = width;
+    this.height = height;
+
+    this.renderer.setSize(width, height, false);
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.clear(true, true, true);
+    this.camera.left = -width / 2;
+    this.camera.right = width / 2;
+    this.camera.top = height / 2;
+    this.camera.bottom = -height / 2;
+    this.camera.updateProjectionMatrix();
+  }
+
+  hide(): void {
+    this.rootGroup.visible = false;
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.clear(true, true, true);
+  }
+
+  updateAndRender(params: RingUpdateParams): void {
+    const { metrics, viewportWidth, viewportHeight, manualScale } = params;
+    this.resize(viewportWidth, viewportHeight);
+
+    // Map 2D pixel coords (origin top-left, +Y down) -> Three.js ortho coords (center, +Y up)
+    const x3 = metrics.centerPx.x - viewportWidth / 2;
+    const y3 = viewportHeight / 2 - metrics.centerPx.y;
+
+    // Finger radius in pixels (with user's manual fallback scale applied)
+    const fingerHalfWidth = (metrics.widthPx * 0.5) * manualScale;
+    const occluderHalfWidth = (metrics.occlusionWidthPx * 0.5) * manualScale;
+
+    this.rootGroup.visible = true;
+    this.rootGroup.position.set(x3, y3, 0);
+
+    // Align local +Y axis with the detected finger axis (MCP -> PIP) in screen space
+    const axisDir = new THREE.Vector3(
+      metrics.axisPx.x,
+      -metrics.axisPx.y,
+      metrics.tiltZ
+    ).normalize();
+    const q = new THREE.Quaternion().setFromUnitVectors(
+      new THREE.Vector3(0, 1, 0),
+      axisDir
+    );
+    this.rootGroup.quaternion.copy(q);
+
+    // Scale occluder cylinder tightly to detected finger width and span the proximal phalanx
+    const occluderHeight = Math.max(metrics.proximalLengthPx * 1.15, fingerHalfWidth * 5.0);
+    this.occluderMesh.scale.set(
+      occluderHalfWidth,
+      occluderHeight / 6.2,
+      occluderHalfWidth
+    );
+
+    // Contact shadow hugging the skin inside the ring
+    this.contactShadowGroup.scale.set(
+      fingerHalfWidth * 1.005,
+      fingerHalfWidth * 1.0,
+      fingerHalfWidth * 1.005
+    );
+
+    // Scale ring model to wrap tightly around the detected finger radius
+    this.ringAnchor.scale.setScalar(fingerHalfWidth);
+
+    // Rotate crown to back of hand when dorsal side faces camera, or hide behind when palm faces camera
+    this.ringAnchor.rotation.set(0, metrics.isBackOfHand ? 0 : Math.PI, 0);
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  dispose(): void {
+    this.envRT.dispose();
+    this.occluderMesh.geometry.dispose();
+    (this.occluderMesh.material as THREE.Material).dispose();
+    this.metalMaterial.dispose();
+    this.gemMaterial.dispose();
+    this.accentGemMaterial.dispose();
+    this.yellowGemMaterial.dispose();
+    this.pinkGemMaterial.dispose();
+    this.whiteProngMaterial.dispose();
+    this.photoTextures.forEach((t) => t.dispose());
+    this.photoTextures.clear();
+    this.renderer.dispose();
+  }
+}
