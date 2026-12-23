@@ -1,9 +1,9 @@
-
 import { useState } from "react";
-import RingTryOn from "./components/RingTryOn";
+import RingCameraTryOn from "./components/RingCameraTryOn";
+import EarringTryOn from "./components/EarringTryOn";
 import NecklaceTryOn from "./components/NecklaceTryOn";
 
-type TryOnView = "ring" | "necklace";
+type TryOnView = "ring" | "earring" | "necklace";
 
 function App() {
   const [view, setView] = useState<TryOnView>("ring");
@@ -44,6 +44,22 @@ function App() {
           Ring Try-On
         </button>
         <button
+          onClick={() => setView("earring")}
+          style={{
+            background: "transparent",
+            border: "none",
+            borderBottom:
+              view === "earring" ? "2px solid #dfba69" : "2px solid transparent",
+            color: view === "earring" ? "#f4f5f7" : "#8b92a2",
+            padding: "8px 16px 10px",
+            fontSize: "0.9rem",
+            fontWeight: view === "earring" ? 600 : 500,
+            cursor: "pointer",
+          }}
+        >
+          Earring Try-On
+        </button>
+        <button
           onClick={() => setView("necklace")}
           style={{
             background: "transparent",
@@ -63,7 +79,13 @@ function App() {
         </button>
       </nav>
 
-      {view === "ring" ? <RingTryOn /> : <NecklaceTryOn />}
+      {view === "ring" ? (
+        <RingCameraTryOn />
+      ) : view === "earring" ? (
+        <EarringTryOn />
+      ) : (
+        <NecklaceTryOn />
+      )}
     </div>
   );
 }
