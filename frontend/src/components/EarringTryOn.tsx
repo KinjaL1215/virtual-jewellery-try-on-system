@@ -1,20 +1,33 @@
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type TouchEvent,
+} from "react";
 import * as THREE from "three";
 import type { FaceLandmarker } from "@mediapipe/tasks-vision";
 import "./EarringTryOn.css";
-import { EARRING_CATALOG, type EarringSpec } from "../earrings/catalog";
+
+import {
+  EARRING_CATALOG,
+  type EarringSpec,
+} from "../earrings/catalog";
+
 import {
   buildEarringById,
   createStudioEnvironment,
   renderEarringThumbnails,
   type BuiltEarring,
 } from "../earrings/buildEarrings";
+
 import {
   createFaceLandmarker,
   extractEarPose,
   FaceOccluderMesh,
 } from "../earrings/faceTracker";
+
 import {
   AngleOneEuroFilter,
   createPendulumState,
@@ -23,6 +36,10 @@ import {
   stepPendulum,
   Vec3OneEuroFilter,
 } from "../earrings/filters";
+
+/* =========================================================
+   TYPES
+========================================================= */
 
 interface DetectedEar {
   bbox: {
@@ -38,6 +55,7 @@ interface DetectedEar {
     y_normalized: number;
   };
   area: number;
+  confidence?: number;
 }
 
 interface EarDetectionResponse {
@@ -47,12 +65,38 @@ interface EarDetectionResponse {
   right_ear: DetectedEar | null;
 }
 
+interface EarPoseSnapshot {
+  width: number;
+  height: number;
+  faceWidthPx: number;
+  rightEar: THREE.Vector3;
+  leftEar: THREE.Vector3;
+  rightVec: THREE.Vector3;
+  upVec: THREE.Vector3;
+}
+
+interface EarCalibration {
+  offsetRight: number;
+  offsetUp: number;
+  scaleFactor: number;
+  updatedAt: number;
+}
+
 interface EarRig {
   group: THREE.Group;
   built: BuiltEarring;
   posFilter: Vec3OneEuroFilter;
+  offsetRightFilter: OneEuroFilter;
+  offsetUpFilter: OneEuroFilter;
+  scaleFactorFilter: OneEuroFilter;
   pendulum: ReturnType<typeof createPendulumState>;
+  wasVisible: boolean;
+  lastAnchor: THREE.Vector3 | null;
 }
+
+/* =========================================================
+   HELPERS
+========================================================= */
 
 function wrapIndex(idx: number, len: number): number {
   return ((idx % len) + len) % len;
@@ -64,128 +108,298 @@ function shortestOffset(
   len: number
 ): number {
   let d = itemIndex - activeIndex;
+
   if (d > len / 2) d -= len;
   if (d < -len / 2) d += len;
+
   return d;
 }
+
+function isPlausibleEar(
+  ear: DetectedEar | null,
+  imageWidth: number,
+  imageHeight: number
+): ear is DetectedEar {
+  if (!ear) return false;
+
+  const { x, y, width, height } = ear.bbox;
+  const ratio = width / Math.max(height, 1);
+  const minW = Math.max(10, imageWidth * 0.012);
+  const maxW = imageWidth * 0.22;
+  const minH = Math.max(22, imageHeight * 0.04);
+  const maxH = imageHeight * 0.36;
+
+  return (
+    Number.isFinite(x) &&
+    Number.isFinite(y) &&
+    Number.isFinite(width) &&
+    Number.isFinite(height) &&
+    Number.isFinite(ear.anchor.x) &&
+    Number.isFinite(ear.anchor.y) &&
+    Number.isFinite(ear.area) &&
+    (ear.confidence === undefined || ear.confidence >= 0.35) &&
+    width >= minW &&
+    width <= maxW &&
+    height >= minH &&
+    height <= maxH &&
+    ratio >= 0.16 &&
+    ratio <= 0.92 &&
+    ear.area >= 120 &&
+    ear.anchor.x >= 0 &&
+    ear.anchor.y >= 0
+  );
+}
+
+/**
+ * Spatially matches BiSeNet segmented ears to the MediaPipe 3D ear estimate
+ * so left/right class flips during head turns never swap earrings, and
+ * computes a bounded head-local correction offset + ear height scale factor.
+ */
+function matchEarCalibration(
+  candidates: Array<DetectedEar | null>,
+  respWidth: number,
+  respHeight: number,
+  targetEar: THREE.Vector3,
+  snapshot: EarPoseSnapshot,
+  now: number
+): EarCalibration | null {
+  const sx = snapshot.width / Math.max(respWidth, 1);
+  const sy = snapshot.height / Math.max(respHeight, 1);
+  const maxMatchDist = snapshot.faceWidthPx * 0.38;
+
+  let bestEar: DetectedEar | null = null;
+  let bestDist = Infinity;
+  let bestX = 0;
+  let bestY = 0;
+
+  for (const cand of candidates) {
+    if (!isPlausibleEar(cand, respWidth, respHeight)) continue;
+    const threeX = cand.anchor.x * sx - snapshot.width / 2;
+    const threeY = snapshot.height / 2 - cand.anchor.y * sy;
+    const dist = Math.hypot(threeX - targetEar.x, threeY - targetEar.y);
+    if (dist < maxMatchDist && dist < bestDist) {
+      bestDist = dist;
+      bestEar = cand;
+      bestX = threeX;
+      bestY = threeY;
+    }
+  }
+
+  if (!bestEar) return null;
+
+  const dx = bestX - targetEar.x;
+  const dy = bestY - targetEar.y;
+  const maxOffset = snapshot.faceWidthPx * 0.14;
+
+  const rawOffsetRight = dx * snapshot.rightVec.x + dy * snapshot.rightVec.y;
+  const rawOffsetUp = dx * snapshot.upVec.x + dy * snapshot.upVec.y;
+
+  const mappedHeight = bestEar.bbox.height * sy;
+  const earRatio = mappedHeight / Math.max(snapshot.faceWidthPx * 0.28, 1);
+
+  return {
+    offsetRight: THREE.MathUtils.clamp(rawOffsetRight, -maxOffset, maxOffset),
+    offsetUp: THREE.MathUtils.clamp(rawOffsetUp, -maxOffset, maxOffset),
+    scaleFactor: THREE.MathUtils.clamp(earRatio, 0.78, 1.28),
+    updatedAt: now,
+  };
+}
+
+/* =========================================================
+   MAIN COMPONENT
+========================================================= */
 
 export default function EarringTryOn() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
+
   const landmarkerRef = useRef<FaceLandmarker | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.OrthographicCamera | null>(null);
   const occluderRef = useRef<FaceOccluderMesh | null>(null);
+
   const leftRigRef = useRef<EarRig | null>(null);
   const rightRigRef = useRef<EarRig | null>(null);
 
   const lastVideoTimeRef = useRef<number>(-1);
   const lastFrameTimeRef = useRef<number>(0);
 
-  // Independent ear segmentation API state
-  const earDetectionRef = useRef<{
-    data: EarDetectionResponse;
-    receivedAt: number;
-  } | null>(null);
+  /* Ear detection API */
+
+  const earCalibrationRef = useRef<{
+    right: EarCalibration | null;
+    left: EarCalibration | null;
+  }>({
+    right: null,
+    left: null,
+  });
+
+  const latestPoseSnapshotRef = useRef<EarPoseSnapshot | null>(null);
 
   const detectionInFlightRef = useRef(false);
   const lastEarRequestRef = useRef(0);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const detectionSessionRef = useRef(0);
 
-  // Adaptive filters
-  const faceWidthFilterRef = useRef(new OneEuroFilter(1.2, 0.04, 1.0));
-  const yawFilterRef = useRef(new AngleOneEuroFilter(1.25, 0.05, 1.0));
-  const pitchFilterRef = useRef(new AngleOneEuroFilter(1.25, 0.05, 1.0));
-  const rollFilterRef = useRef(new AngleOneEuroFilter(1.4, 0.055, 1.0));
+  /* Filters */
+
+  const faceWidthFilterRef = useRef(
+    new OneEuroFilter(1.6, 0.06, 1.0)
+  );
+
+  const yawFilterRef = useRef(
+    new AngleOneEuroFilter(1.6, 0.07, 1.0)
+  );
+
+  const pitchFilterRef = useRef(
+    new AngleOneEuroFilter(1.6, 0.07, 1.0)
+  );
+
+  const rollFilterRef = useRef(
+    new AngleOneEuroFilter(1.8, 0.08, 1.0)
+  );
+
   const missingFramesRef = useRef(0);
 
-  const [activeIndex, setActiveIndex] = useState(0);
-  const activeSpecRef = useRef<EarringSpec>(EARRING_CATALOG[0]);
+  /* UI state */
 
-  const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const activeSpecRef = useRef<EarringSpec>(
+    EARRING_CATALOG[0]
+  );
+
+  const [thumbnails, setThumbnails] = useState<
+    Record<string, string>
+  >({});
+
   const [status, setStatus] = useState<
     "loading" | "active" | "closed" | "error"
   >("loading");
+
   const [errorMsg, setErrorMsg] = useState("");
   const [buyModalOpen, setBuyModalOpen] = useState(false);
-  const [shareSnapshot, setShareSnapshot] = useState<string | null>(null);
+  const [shareSnapshot, setShareSnapshot] = useState<string | null>(
+    null
+  );
+
   const [flashKey, setFlashKey] = useState(0);
   const [toast, setToast] = useState("");
+
   const touchStartXRef = useRef<number | null>(null);
 
   const activeSpec = EARRING_CATALOG[activeIndex];
 
+  /* =========================================================
+     TOAST
+  ========================================================= */
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
+
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? "" : curr));
     }, 2200);
   }, []);
 
-  /** Mount a new pair of 3D earrings */
-  const mountEarringPair = useCallback((spec: EarringSpec) => {
-    const scene = sceneRef.current;
-    if (!scene) return;
+  /* =========================================================
+     MOUNT 3D EARRING PAIR
+  ========================================================= */
 
-    const replaceRig = (
-      prev: EarRig | null,
-      isRight: boolean
-    ): EarRig => {
-      if (prev) {
-        scene.remove(prev.group);
-      }
+  const mountEarringPair = useCallback(
+    (spec: EarringSpec) => {
+      const scene = sceneRef.current;
+      if (!scene) return;
 
-      const built = buildEarringById(spec.id);
-      const group = new THREE.Group();
-
-      built.root.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          obj.renderOrder = 1;
+      const replaceRig = (
+        prev: EarRig | null,
+        isRight: boolean
+      ): EarRig => {
+        if (prev) {
+          scene.remove(prev.group);
         }
-      });
 
-      group.add(built.root);
-      group.visible = prev ? prev.group.visible : false;
+        const built = buildEarringById(spec.id);
+        const group = new THREE.Group();
 
-      if (prev) {
-        group.position.copy(prev.group.position);
-        group.scale.copy(prev.group.scale);
-      }
+        built.root.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            obj.renderOrder = 2;
+          }
+        });
 
-      built.root.userData.isRightEar = isRight;
-      scene.add(group);
+        group.add(built.root);
 
-      const pendulum = prev
-        ? prev.pendulum
-        : createPendulumState();
+        group.visible = false;
 
-      resetPendulumState(pendulum);
+        if (prev) {
+          group.position.copy(prev.group.position);
+          group.scale.copy(prev.group.scale);
+        }
 
-      return {
-        group,
-        built,
-        posFilter: prev
-          ? prev.posFilter
-          : new Vec3OneEuroFilter(1.5, 0.05, 1.0),
-        pendulum,
+        built.root.userData.isRightEar = isRight;
+
+        scene.add(group);
+
+        const pendulum = prev
+          ? prev.pendulum
+          : createPendulumState();
+
+        resetPendulumState(pendulum);
+
+        return {
+          group,
+          built,
+          posFilter: prev
+            ? prev.posFilter
+            : new Vec3OneEuroFilter(2.1, 0.085, 1.0),
+          offsetRightFilter: prev
+            ? prev.offsetRightFilter
+            : new OneEuroFilter(0.85, 0.015, 1.0),
+          offsetUpFilter: prev
+            ? prev.offsetUpFilter
+            : new OneEuroFilter(0.85, 0.015, 1.0),
+          scaleFactorFilter: prev
+            ? prev.scaleFactorFilter
+            : new OneEuroFilter(0.9, 0.02, 1.0),
+          pendulum,
+          wasVisible: prev ? prev.wasVisible : false,
+          lastAnchor: prev ? prev.lastAnchor : null,
+        };
       };
-    };
 
-    rightRigRef.current = replaceRig(rightRigRef.current, true);
-    leftRigRef.current = replaceRig(leftRigRef.current, false);
-  }, []);
+      rightRigRef.current = replaceRig(
+        rightRigRef.current,
+        true
+      );
+
+      leftRigRef.current = replaceRig(
+        leftRigRef.current,
+        false
+      );
+    },
+    []
+  );
+
+  /* =========================================================
+     SELECT EARRING
+  ========================================================= */
 
   const selectEarring = useCallback(
     (idx: number) => {
-      const nextIdx = wrapIndex(idx, EARRING_CATALOG.length);
+      const nextIdx = wrapIndex(
+        idx,
+        EARRING_CATALOG.length
+      );
 
       setActiveIndex(nextIdx);
 
       const spec = EARRING_CATALOG[nextIdx];
+
       activeSpecRef.current = spec;
 
       mountEarringPair(spec);
@@ -193,17 +407,26 @@ export default function EarringTryOn() {
     [mountEarringPair]
   );
 
-  // Render thumbnails
+  /* =========================================================
+     THUMBNAILS
+  ========================================================= */
+
   useEffect(() => {
     try {
-      const rendered = renderEarringThumbnails(EARRING_CATALOG);
+      const rendered = renderEarringThumbnails(
+        EARRING_CATALOG
+      );
+
       setThumbnails(rendered);
-    } catch {
-      // Offscreen WebGL may not be available
+    } catch (error) {
+      console.warn("Thumbnail rendering unavailable:", error);
     }
   }, []);
 
-  // Keyboard navigation
+  /* =========================================================
+     KEYBOARD NAVIGATION
+  ========================================================= */
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (buyModalOpen || shareSnapshot) {
@@ -211,6 +434,7 @@ export default function EarringTryOn() {
           setBuyModalOpen(false);
           setShareSnapshot(null);
         }
+
         return;
       }
 
@@ -230,9 +454,18 @@ export default function EarringTryOn() {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [activeIndex, buyModalOpen, selectEarring, shareSnapshot, status]);
+  }, [
+    activeIndex,
+    buyModalOpen,
+    selectEarring,
+    shareSnapshot,
+    status,
+  ]);
 
-  /** Stop webcam and all tracking services */
+  /* =========================================================
+     STOP SESSION
+  ========================================================= */
+
   const stopSession = useCallback(() => {
     detectionSessionRef.current += 1;
 
@@ -242,7 +475,10 @@ export default function EarringTryOn() {
     }
 
     if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current
+        .getTracks()
+        .forEach((track) => track.stop());
+
       streamRef.current = null;
     }
 
@@ -267,16 +503,26 @@ export default function EarringTryOn() {
 
     sceneRef.current = null;
     cameraRef.current = null;
+
     rightRigRef.current = null;
     leftRigRef.current = null;
 
     lastVideoTimeRef.current = -1;
 
-    earDetectionRef.current = null;
+    earCalibrationRef.current = {
+      right: null,
+      left: null,
+    };
+    latestPoseSnapshotRef.current = null;
+
     detectionInFlightRef.current = false;
     lastEarRequestRef.current = 0;
     captureCanvasRef.current = null;
   }, []);
+
+  /* =========================================================
+     START SESSION
+  ========================================================= */
 
   const startSession = useCallback(async () => {
     stopSession();
@@ -294,7 +540,6 @@ export default function EarringTryOn() {
         throw new Error("Camera preview not ready.");
       }
 
-      // Start webcam and MediaPipe
       const [stream, landmarker] = await Promise.all([
         navigator.mediaDevices.getUserMedia({
           audio: false,
@@ -307,7 +552,9 @@ export default function EarringTryOn() {
         createFaceLandmarker(),
       ]);
 
-      if (currentSession !== detectionSessionRef.current) {
+      if (
+        currentSession !== detectionSessionRef.current
+      ) {
         stream.getTracks().forEach((track) => track.stop());
         landmarker.close();
         return;
@@ -317,12 +564,20 @@ export default function EarringTryOn() {
       landmarkerRef.current = landmarker;
 
       video.srcObject = stream;
+
       await video.play();
+
+      if (
+        currentSession !== detectionSessionRef.current
+      ) {
+        return;
+      }
 
       const vw = video.videoWidth || 1280;
       const vh = video.videoHeight || 720;
 
-      // Three.js renderer
+      /* Three.js renderer */
+
       const renderer = new THREE.WebGLRenderer({
         canvas,
         alpha: true,
@@ -336,6 +591,7 @@ export default function EarringTryOn() {
       );
 
       renderer.setSize(vw, vh, false);
+
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.24;
@@ -344,9 +600,11 @@ export default function EarringTryOn() {
       rendererRef.current = renderer;
 
       const envTex = createStudioEnvironment(renderer);
+
       const scene = new THREE.Scene();
 
       scene.environment = envTex;
+
       sceneRef.current = scene;
 
       const camera = new THREE.OrthographicCamera(
@@ -360,30 +618,52 @@ export default function EarringTryOn() {
 
       camera.position.set(0, 0, 1200);
       camera.lookAt(0, 0, 0);
+
       cameraRef.current = camera;
 
-      // Studio lighting
-      const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.35);
+      /* Studio lighting */
+
+      const keyLight = new THREE.DirectionalLight(
+        0xfff5e4,
+        2.35
+      );
+
       keyLight.position.set(180, 420, 900);
       scene.add(keyLight);
 
-      const fillLight = new THREE.DirectionalLight(0xeef3ff, 1.3);
+      const fillLight = new THREE.DirectionalLight(
+        0xeef3ff,
+        1.3
+      );
+
       fillLight.position.set(-400, 120, 600);
       scene.add(fillLight);
 
-      const rimLight = new THREE.DirectionalLight(0xffe7b8, 1.1);
+      const rimLight = new THREE.DirectionalLight(
+        0xffe7b8,
+        1.1
+      );
+
       rimLight.position.set(0, -280, -400);
       scene.add(rimLight);
 
-      const ambient = new THREE.AmbientLight(0xffffff, 0.65);
+      const ambient = new THREE.AmbientLight(
+        0xffffff,
+        0.65
+      );
+
       scene.add(ambient);
 
-      // Face occlusion
+      /* Face occlusion */
+
       const occluder = new FaceOccluderMesh();
+
       scene.add(occluder.mesh);
+
       occluderRef.current = occluder;
 
-      // Reset filters
+      /* Reset tracking */
+
       faceWidthFilterRef.current.reset();
       yawFilterRef.current.reset();
       pitchFilterRef.current.reset();
@@ -391,12 +671,22 @@ export default function EarringTryOn() {
 
       missingFramesRef.current = 0;
 
+      earCalibrationRef.current = {
+        right: null,
+        left: null,
+      };
+      latestPoseSnapshotRef.current = null;
+
       mountEarringPair(activeSpecRef.current);
 
       setStatus("active");
+
       lastFrameTimeRef.current = performance.now();
 
-      // Main rendering loop
+      /* =====================================================
+         MAIN RENDER LOOP
+      ===================================================== */
+
       const renderLoop = (now: number) => {
         const v = videoRef.current;
         const r = rendererRef.current;
@@ -404,6 +694,7 @@ export default function EarringTryOn() {
         const c = cameraRef.current;
         const tracker = landmarkerRef.current;
         const occ = occluderRef.current;
+
         const rRig = rightRigRef.current;
         const lRig = leftRigRef.current;
 
@@ -429,8 +720,12 @@ export default function EarringTryOn() {
           const w = v.videoWidth;
           const h = v.videoHeight;
 
-          // Synchronize camera dimensions
-          if (c.right !== w / 2 || c.top !== h / 2) {
+          /* Keep renderer and camera synchronized */
+
+          if (
+            c.right !== w / 2 ||
+            c.top !== h / 2
+          ) {
             r.setSize(w, h, false);
 
             c.left = -w / 2;
@@ -441,15 +736,14 @@ export default function EarringTryOn() {
             c.updateProjectionMatrix();
           }
 
-          // ==========================================
-          // BISeNET EAR SEGMENTATION API
-          // ==========================================
+          /* =================================================
+             BISeNet EAR DETECTION (180ms background refine)
+          ================================================= */
 
-          // Request an ear segmentation frame approximately every 140ms.
-          // The request runs asynchronously and never blocks Three.js.
           if (
-            now - lastEarRequestRef.current >= 140 &&
-            !detectionInFlightRef.current
+            now - lastEarRequestRef.current >= 160 &&
+            !detectionInFlightRef.current &&
+            latestPoseSnapshotRef.current
           ) {
             lastEarRequestRef.current = now;
             detectionInFlightRef.current = true;
@@ -460,15 +754,19 @@ export default function EarringTryOn() {
 
             captureCanvasRef.current = capture;
 
-            capture.width = w;
-            capture.height = h;
+            const sendW = Math.min(w, 640);
+            const sendH = Math.max(1, Math.round((h * sendW) / w));
+            capture.width = sendW;
+            capture.height = sendH;
 
             const ctx = capture.getContext("2d");
 
             if (ctx) {
-              ctx.drawImage(v, 0, 0, w, h);
+              ctx.drawImage(v, 0, 0, sendW, sendH);
 
-              const requestSession = detectionSessionRef.current;
+              const requestSession =
+                detectionSessionRef.current;
+              const poseSnap = latestPoseSnapshotRef.current;
 
               capture.toBlob(
                 async (blob) => {
@@ -496,12 +794,40 @@ export default function EarringTryOn() {
                       (await response.json()) as EarDetectionResponse;
 
                     if (
-                      requestSession === detectionSessionRef.current
+                      requestSession ===
+                        detectionSessionRef.current &&
+                      result.width > 0 &&
+                      result.height > 0
                     ) {
-                      earDetectionRef.current = {
-                        data: result,
-                        receivedAt: performance.now(),
-                      };
+                      const candidates = [
+                        result.left_ear,
+                        result.right_ear,
+                      ];
+                      const updatedAt = performance.now();
+
+                      const rightCal = matchEarCalibration(
+                        candidates,
+                        result.width,
+                        result.height,
+                        poseSnap.rightEar,
+                        poseSnap,
+                        updatedAt
+                      );
+                      if (rightCal) {
+                        earCalibrationRef.current.right = rightCal;
+                      }
+
+                      const leftCal = matchEarCalibration(
+                        candidates,
+                        result.width,
+                        result.height,
+                        poseSnap.leftEar,
+                        poseSnap,
+                        updatedAt
+                      );
+                      if (leftCal) {
+                        earCalibrationRef.current.left = leftCal;
+                      }
                     }
                   } catch (error) {
                     console.error(
@@ -510,28 +836,30 @@ export default function EarringTryOn() {
                     );
                   } finally {
                     if (
-                      requestSession === detectionSessionRef.current
+                      requestSession ===
+                      detectionSessionRef.current
                     ) {
                       detectionInFlightRef.current = false;
                     }
                   }
                 },
                 "image/jpeg",
-                0.75
+                0.78
               );
             } else {
               detectionInFlightRef.current = false;
             }
           }
 
-          // ==========================================
-          // MEDIAPIPE HEAD POSE + THREE.JS
-          // ==========================================
+          /* =================================================
+             MEDIAPIPE + HYBRID EAR TRACKING (60 FPS)
+          ================================================= */
 
           if (v.currentTime !== lastVideoTimeRef.current) {
             lastVideoTimeRef.current = v.currentTime;
 
             const detection = tracker.detectForVideo(v, now);
+
             const spec = activeSpecRef.current;
 
             const pose = extractEarPose(
@@ -542,44 +870,53 @@ export default function EarringTryOn() {
               spec.dropOffsetY
             );
 
-            const earResult = earDetectionRef.current;
-
-            // Reject stale segmentation results
-            const freshDetection =
-              earResult && now - earResult.receivedAt < 700
-                ? earResult.data
-                : null;
-
-            const detectedRightEar =
-              freshDetection?.right_ear ?? null;
-
-            const detectedLeftEar =
-              freshDetection?.left_ear ?? null;
-
             if (pose && rRig && lRig) {
               missingFramesRef.current = 0;
 
-              const faceW = faceWidthFilterRef.current.filter(
-                pose.faceWidthPx,
-                dt
-              );
+              latestPoseSnapshotRef.current = {
+                width: w,
+                height: h,
+                faceWidthPx: pose.faceWidthPx,
+                rightEar: new THREE.Vector3(
+                  pose.rightEar.x,
+                  pose.rightEar.y,
+                  pose.rightEar.z
+                ),
+                leftEar: new THREE.Vector3(
+                  pose.leftEar.x,
+                  pose.leftEar.y,
+                  pose.leftEar.z
+                ),
+                rightVec: pose.rightVec.clone(),
+                upVec: pose.upVec.clone(),
+              };
 
-              const yaw = yawFilterRef.current.filter(
-                pose.yaw,
-                dt
-              );
+              const faceW =
+                faceWidthFilterRef.current.filter(
+                  pose.faceWidthPx,
+                  dt
+                );
 
-              const pitch = pitchFilterRef.current.filter(
-                pose.pitch,
-                dt
-              );
+              const yaw =
+                yawFilterRef.current.filter(
+                  pose.yaw,
+                  dt
+                );
 
-              const roll = rollFilterRef.current.filter(
-                pose.roll,
-                dt
-              );
+              const pitch =
+                pitchFilterRef.current.filter(
+                  pose.pitch,
+                  dt
+                );
 
-              // Update face occlusion
+              const roll =
+                rollFilterRef.current.filter(
+                  pose.roll,
+                  dt
+                );
+
+              /* Face occlusion */
+
               occ.update(
                 pose.landmarks,
                 w,
@@ -587,49 +924,85 @@ export default function EarringTryOn() {
                 faceW
               );
 
-              // ==========================================
-              // SUBJECT RIGHT EAR
-              // ==========================================
+              const updateEarSide = (
+                rig: EarRig,
+                baseEar: { x: number; y: number; z: number },
+                calibration: EarCalibration | null,
+                sideSign: number,
+                isVisible: boolean
+              ) => {
+                if (!isVisible) {
+                  rig.group.visible = false;
+                  rig.wasVisible = false;
+                  rig.lastAnchor = null;
+                  return;
+                }
 
-              if (detectedRightEar) {
-                const rightAnchorX =
-                  detectedRightEar.anchor.x - w / 2;
+                const calFresh =
+                  calibration && now - calibration.updatedAt < 1800
+                    ? calibration
+                    : null;
 
-                const rightAnchorY =
-                  h / 2 - detectedRightEar.anchor.y;
+                const targetOffR = calFresh ? calFresh.offsetRight : 0;
+                const targetOffU = calFresh ? calFresh.offsetUp : 0;
+                const targetScale = calFresh ? calFresh.scaleFactor : 1;
 
-                const [rx, ry, rz] =
-                  rRig.posFilter.filter(
-                    rightAnchorX,
-                    rightAnchorY,
-                    pose.rightEar.z,
-                    dt
-                  );
-
-                // Scale relative to detected ear height.
-                // The ratio keeps the existing catalog scale calibration.
-                const rightEarRatio =
-                  detectedRightEar.bbox.height /
-                  Math.max(faceW * 0.3, 1);
-
-                const rightScaleFactor = THREE.MathUtils.clamp(
-                  rightEarRatio,
-                  0.65,
-                  1.5
+                const offR = rig.offsetRightFilter.filter(targetOffR, dt);
+                const offU = rig.offsetUpFilter.filter(targetOffU, dt);
+                const scaleFactor = THREE.MathUtils.clamp(
+                  rig.scaleFactorFilter.filter(targetScale, dt),
+                  0.78,
+                  1.28
                 );
 
-                const rightEarringScale =
-                  faceW *
-                  spec.faceWidthScale *
-                  rightScaleFactor;
+                let anchorX =
+                  baseEar.x +
+                  pose.rightVec.x * offR +
+                  pose.upVec.x * offU;
+                let anchorY =
+                  baseEar.y +
+                  pose.rightVec.y * offR +
+                  pose.upVec.y * offU;
+                let anchorZ = baseEar.z;
+
+                if (!rig.wasVisible) {
+                  rig.posFilter.reset();
+                  resetPendulumState(rig.pendulum);
+                  rig.lastAnchor = new THREE.Vector3(
+                    anchorX,
+                    anchorY,
+                    anchorZ
+                  );
+                } else if (rig.lastAnchor) {
+                  const dx = anchorX - rig.lastAnchor.x;
+                  const dy = anchorY - rig.lastAnchor.y;
+                  const stepDist = Math.hypot(dx, dy);
+                  const maxStep = faceW * 0.25;
+                  if (stepDist > maxStep) {
+                    const clampRatio = maxStep / stepDist;
+                    anchorX = rig.lastAnchor.x + dx * clampRatio;
+                    anchorY = rig.lastAnchor.y + dy * clampRatio;
+                  }
+                  rig.lastAnchor.set(anchorX, anchorY, anchorZ);
+                }
+
+                const [fx, fy, fz] = rig.posFilter.filter(
+                  anchorX,
+                  anchorY,
+                  anchorZ,
+                  dt
+                );
+
+                const earringScale =
+                  faceW * spec.faceWidthScale * scaleFactor;
 
                 thisApplyRig(
-                  rRig,
-                  rx,
-                  ry,
-                  rz,
-                  -1,
-                  rightEarringScale,
+                  rig,
+                  fx,
+                  fy,
+                  fz,
+                  sideSign,
+                  earringScale,
                   pitch,
                   yaw,
                   roll,
@@ -639,73 +1012,43 @@ export default function EarringTryOn() {
                   spec
                 );
 
-                rRig.group.visible = yaw > -1.02;
-              } else {
-                rRig.group.visible = false;
-              }
+                rig.wasVisible = true;
+              };
 
-              // ==========================================
-              // SUBJECT LEFT EAR
-              // ==========================================
+              /* Subject RIGHT ear (independent tracking) */
+              updateEarSide(
+                rRig,
+                pose.rightEar,
+                earCalibrationRef.current.right,
+                -1,
+                yaw > -1.02
+              );
 
-              if (detectedLeftEar) {
-                const leftAnchorX =
-                  detectedLeftEar.anchor.x - w / 2;
-
-                const leftAnchorY =
-                  h / 2 - detectedLeftEar.anchor.y;
-
-                const [lx, ly, lz] =
-                  lRig.posFilter.filter(
-                    leftAnchorX,
-                    leftAnchorY,
-                    pose.leftEar.z,
-                    dt
-                  );
-
-                const leftEarRatio =
-                  detectedLeftEar.bbox.height /
-                  Math.max(faceW * 0.3, 1);
-
-                const leftScaleFactor = THREE.MathUtils.clamp(
-                  leftEarRatio,
-                  0.65,
-                  1.5
-                );
-
-                const leftEarringScale =
-                  faceW *
-                  spec.faceWidthScale *
-                  leftScaleFactor;
-
-                thisApplyRig(
-                  lRig,
-                  lx,
-                  ly,
-                  lz,
-                  1,
-                  leftEarringScale,
-                  pitch,
-                  yaw,
-                  roll,
-                  faceW,
-                  dt,
-                  now,
-                  spec
-                );
-
-                lRig.group.visible = yaw < 1.02;
-              } else {
-                lRig.group.visible = false;
-              }
+              /* Subject LEFT ear (independent tracking) */
+              updateEarSide(
+                lRig,
+                pose.leftEar,
+                earCalibrationRef.current.left,
+                1,
+                yaw < 1.02
+              );
             } else {
               missingFramesRef.current += 1;
+              latestPoseSnapshotRef.current = null;
 
               if (missingFramesRef.current > 6) {
                 occ.mesh.visible = false;
 
-                if (rRig) rRig.group.visible = false;
-                if (lRig) lRig.group.visible = false;
+                if (rRig) {
+                  rRig.group.visible = false;
+                  rRig.wasVisible = false;
+                  rRig.lastAnchor = null;
+                }
+                if (lRig) {
+                  lRig.group.visible = false;
+                  lRig.wasVisible = false;
+                  lRig.lastAnchor = null;
+                }
               }
             }
           }
@@ -733,7 +1076,9 @@ export default function EarringTryOn() {
         err instanceof DOMException &&
         err.name === "NotFoundError"
       ) {
-        setErrorMsg("No camera was detected on this device.");
+        setErrorMsg(
+          "No camera was detected on this device."
+        );
       } else {
         setErrorMsg(
           err instanceof Error
@@ -744,31 +1089,46 @@ export default function EarringTryOn() {
     }
   }, [mountEarringPair, stopSession]);
 
-  // Auto-start
+  /* =========================================================
+     AUTO START
+  ========================================================= */
+
   useEffect(() => {
     startSession();
 
     return () => {
       stopSession();
     };
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Captures a mirrored snapshot */
+  /* =========================================================
+     SNAPSHOT
+  ========================================================= */
+
   const handleShareSnapshot = useCallback(() => {
     const video = videoRef.current;
     const glCanvas = canvasRef.current;
 
-    if (!video || !glCanvas || video.videoWidth === 0) return;
+    if (
+      !video ||
+      !glCanvas ||
+      video.videoWidth === 0
+    ) {
+      return;
+    }
 
     const vw = video.videoWidth;
     const vh = video.videoHeight;
 
     const out = document.createElement("canvas");
+
     out.width = vw;
     out.height = vh;
 
     const ctx = out.getContext("2d");
+
     if (!ctx) return;
 
     ctx.save();
@@ -780,19 +1140,30 @@ export default function EarringTryOn() {
     ctx.restore();
 
     setFlashKey((k) => k + 1);
+
     setShareSnapshot(out.toDataURL("image/png"));
   }, []);
+
+  /* =========================================================
+     DOWNLOAD SNAPSHOT
+  ========================================================= */
 
   const handleDownloadSnapshot = useCallback(() => {
     if (!shareSnapshot) return;
 
     const a = document.createElement("a");
+
     a.href = shareSnapshot;
     a.download = `${activeSpec.id}-try-on.png`;
+
     a.click();
 
     showToast("Photo saved to device");
   }, [activeSpec.id, shareSnapshot, showToast]);
+
+  /* =========================================================
+     NATIVE SHARE
+  ========================================================= */
 
   const handleNativeShare = useCallback(async () => {
     if (!shareSnapshot) return;
@@ -820,7 +1191,7 @@ export default function EarringTryOn() {
         return;
       }
     } catch {
-      // Fall back to download
+      // Fall back to download.
     }
 
     handleDownloadSnapshot();
@@ -831,24 +1202,35 @@ export default function EarringTryOn() {
     shareSnapshot,
   ]);
 
-  const onTouchStart = (e: React.TouchEvent) => {
+  /* =========================================================
+     TOUCH CAROUSEL
+  ========================================================= */
+
+  const onTouchStart = (e: TouchEvent) => {
     touchStartXRef.current = e.touches[0].clientX;
   };
 
-  const onTouchEnd = (e: React.TouchEvent) => {
+  const onTouchEnd = (e: TouchEvent) => {
     if (touchStartXRef.current === null) return;
 
     const dx =
-      e.changedTouches[0].clientX - touchStartXRef.current;
+      e.changedTouches[0].clientX -
+      touchStartXRef.current;
 
     touchStartXRef.current = null;
 
     if (Math.abs(dx) > 36) {
       selectEarring(
-        dx < 0 ? activeIndex + 1 : activeIndex - 1
+        dx < 0
+          ? activeIndex + 1
+          : activeIndex - 1
       );
     }
   };
+
+  /* =========================================================
+     UI
+  ========================================================= */
 
   return (
     <main className="tryon-stage">
@@ -868,7 +1250,10 @@ export default function EarringTryOn() {
       <div className="tryon-vignette" />
 
       {flashKey > 0 && (
-        <div key={flashKey} className="flash-overlay" />
+        <div
+          key={flashKey}
+          className="flash-overlay"
+        />
       )}
 
       {status === "active" && (
@@ -937,7 +1322,9 @@ export default function EarringTryOn() {
               type="button"
               className="carousel-arrow prev"
               aria-label="Previous earring"
-              onClick={() => selectEarring(activeIndex - 1)}
+              onClick={() =>
+                selectEarring(activeIndex - 1)
+              }
             >
               <svg
                 width="11"
@@ -961,8 +1348,11 @@ export default function EarringTryOn() {
                 const isActive = offset === 0;
                 const isVisible = abs <= 2;
 
-                const size =
-                  isActive ? 66 : abs === 1 ? 48 : 38;
+                const size = isActive
+                  ? 66
+                  : abs === 1
+                    ? 48
+                    : 38;
 
                 const translateX =
                   offset === 0
@@ -973,8 +1363,11 @@ export default function EarringTryOn() {
                         ? 68
                         : offset * 62;
 
-                const opacity =
-                  isActive ? 1 : abs === 1 ? 0.96 : 0;
+                const opacity = isActive
+                  ? 1
+                  : abs === 1
+                    ? 0.96
+                    : 0;
 
                 const zIndex = 10 - abs;
 
@@ -1001,10 +1394,20 @@ export default function EarringTryOn() {
                       })`,
                     }}
                   >
-                    {thumbnails[item.id] && (
+                    {(item.photoUrl || thumbnails[item.id]) && (
                       <img
-                        src={thumbnails[item.id]}
+                        src={item.photoUrl || thumbnails[item.id]}
                         alt={item.name}
+                        style={
+                          item.photoUrl
+                            ? {
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                                borderRadius: "9999px",
+                              }
+                            : undefined
+                        }
                       />
                     )}
                   </button>
@@ -1016,7 +1419,9 @@ export default function EarringTryOn() {
               type="button"
               className="carousel-arrow next"
               aria-label="Next earring"
-              onClick={() => selectEarring(activeIndex + 1)}
+              onClick={() =>
+                selectEarring(activeIndex + 1)
+              }
             >
               <svg
                 width="11"
@@ -1063,10 +1468,20 @@ export default function EarringTryOn() {
       {(status === "closed" || status === "error") && (
         <div className="closed-overlay">
           <div className="closed-preview-pair">
-            {thumbnails[activeSpec.id] && (
+            {(activeSpec.photoUrl || thumbnails[activeSpec.id]) && (
               <img
-                src={thumbnails[activeSpec.id]}
+                src={activeSpec.photoUrl || thumbnails[activeSpec.id]}
                 alt={activeSpec.name}
+                style={
+                  activeSpec.photoUrl
+                    ? {
+                        width: "100%",
+                        height: "100%",
+                        objectFit: "cover",
+                        borderRadius: "9999px",
+                      }
+                    : undefined
+                }
               />
             )}
           </div>
@@ -1113,10 +1528,20 @@ export default function EarringTryOn() {
 
             <div className="product-header">
               <div className="product-thumb-lg">
-                {thumbnails[activeSpec.id] && (
+                {(activeSpec.photoUrl || thumbnails[activeSpec.id]) && (
                   <img
-                    src={thumbnails[activeSpec.id]}
+                    src={activeSpec.photoUrl || thumbnails[activeSpec.id]}
                     alt={activeSpec.name}
+                    style={
+                      activeSpec.photoUrl
+                        ? {
+                            width: "100%",
+                            height: "100%",
+                            objectFit: "cover",
+                            borderRadius: "9999px",
+                          }
+                        : undefined
+                    }
                   />
                 )}
               </div>
@@ -1125,9 +1550,11 @@ export default function EarringTryOn() {
                 <div className="product-collection">
                   {activeSpec.collection}
                 </div>
+
                 <div className="product-name">
                   {activeSpec.name}
                 </div>
+
                 <div className="product-price">
                   {activeSpec.price}
                 </div>
@@ -1173,6 +1600,7 @@ export default function EarringTryOn() {
               className="sheet-primary-btn"
               onClick={() => {
                 setBuyModalOpen(false);
+
                 showToast(
                   `Added ${activeSpec.name} to bag`
                 );
@@ -1245,16 +1673,18 @@ export default function EarringTryOn() {
       )}
 
       {toast && (
-        <div className="tryon-toast">{toast}</div>
+        <div className="tryon-toast">
+          {toast}
+        </div>
       )}
     </main>
   );
 }
 
-/**
- * Applies the existing 3D earring pose and hanging physics.
- * Kept outside the component so the rendering code stays reusable.
- */
+/* =========================================================
+   3D RIG + EARRING PHYSICS
+========================================================= */
+
 function thisApplyRig(
   rig: EarRig,
   x: number,
@@ -1271,7 +1701,9 @@ function thisApplyRig(
   spec: EarringSpec
 ) {
   rig.group.visible = true;
+
   rig.group.position.set(x, y, z);
+
   rig.group.scale.setScalar(earringScale);
 
   rig.built.fixture.rotation.set(

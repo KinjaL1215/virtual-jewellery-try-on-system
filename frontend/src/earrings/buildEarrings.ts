@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { createJewelryStudioEnvironment } from "../utils/studioEnv";
+import { createDiamondSparkle } from "../utils/diamondSparkle";
 import { EARRING_CATALOG, type EarringId, type EarringSpec } from "./catalog";
 
 export interface BuiltEarring {
@@ -31,17 +32,17 @@ function getMaterials(): SharedMaterials {
   if (cachedMaterials) return cachedMaterials;
 
   const gold = new THREE.MeshStandardMaterial({
-    color: new THREE.Color("#f0c869"),
-    metalness: 0.96,
-    roughness: 0.14,
-    envMapIntensity: 1.75,
+    color: new THREE.Color("#f3ca6b"),
+    metalness: 0.98,
+    roughness: 0.10,
+    envMapIntensity: 2.25,
   });
 
   const goldWarm = new THREE.MeshStandardMaterial({
-    color: new THREE.Color("#d9a94b"),
-    metalness: 0.95,
-    roughness: 0.22,
-    envMapIntensity: 1.55,
+    color: new THREE.Color("#dfa948"),
+    metalness: 0.97,
+    roughness: 0.16,
+    envMapIntensity: 2.0,
   });
 
   const pearl = new THREE.MeshPhysicalMaterial({
@@ -59,27 +60,32 @@ function getMaterials(): SharedMaterials {
 
   const diamond = new THREE.MeshPhysicalMaterial({
     color: new THREE.Color("#f7fbff"),
-    metalness: 0.12,
-    roughness: 0.04,
+    metalness: 0.16,
+    roughness: 0.015,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
+    clearcoatRoughness: 0.015,
     reflectivity: 1.0,
+    specularIntensity: 1.0,
     ior: 2.417,
-    emissive: new THREE.Color("#d8e7ff"),
-    emissiveIntensity: 0.24,
-    envMapIntensity: 2.6,
+    iridescence: 0.65,
+    iridescenceIOR: 1.8,
+    flatShading: true,
+    emissive: new THREE.Color("#d0e4ff"),
+    emissiveIntensity: 0.2,
+    envMapIntensity: 3.4,
   });
 
   const emerald = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color("#4f6f3b"),
-    metalness: 0.12,
-    roughness: 0.08,
+    color: new THREE.Color("#4f7a38"),
+    metalness: 0.14,
+    roughness: 0.04,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
+    clearcoatRoughness: 0.03,
+    specularIntensity: 1.0,
     ior: 1.58,
-    emissive: new THREE.Color("#1f3514"),
+    emissive: new THREE.Color("#1f3a12"),
     emissiveIntensity: 0.28,
-    envMapIntensity: 2.2,
+    envMapIntensity: 2.8,
   });
 
   const enamelNavy = new THREE.MeshPhysicalMaterial({
@@ -133,23 +139,36 @@ function getMaterials(): SharedMaterials {
 }
 
 /**
- * Generates a bright studio PMREM environment map for lifelike gold, pearl, and gemstone reflections.
+ * Generates a high-contrast studio PMREM environment map for lifelike gold, pearl, and gemstone reflections.
  */
 export function createStudioEnvironment(renderer: THREE.WebGLRenderer): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  pmrem.compileEquirectangularShader();
-  const room = new RoomEnvironment();
-  const envTex = pmrem.fromScene(room, 0.04).texture;
-  room.dispose();
-  pmrem.dispose();
-  return envTex;
+  return createJewelryStudioEnvironment(renderer);
 }
 
-/** Helper to create a small faceted brilliant stone */
-function createBrilliantStone(radius: number, mat: THREE.Material): THREE.Mesh {
-  const geo = new THREE.OctahedronGeometry(radius, 1);
-  geo.scale(1, 1, 0.72);
-  return new THREE.Mesh(geo, mat);
+/** Helper to create a multi-faceted brilliant-cut diamond (crown + pavilion) */
+function createBrilliantStone(radius: number, mat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const crownH = radius * 0.36;
+  const tableR = radius * 0.56;
+  const pavilionH = radius * 0.85;
+
+  const crownGeo = new THREE.CylinderGeometry(tableR, radius, crownH, 8, 1);
+  crownGeo.rotateX(Math.PI / 2);
+  crownGeo.translate(0, 0, crownH * 0.5);
+  const crown = new THREE.Mesh(crownGeo, mat);
+
+  const pavGeo = new THREE.ConeGeometry(radius, pavilionH, 8, 1);
+  pavGeo.rotateX(-Math.PI / 2);
+  pavGeo.translate(0, 0, -pavilionH * 0.5);
+  const pav = new THREE.Mesh(pavGeo, mat);
+
+  g.add(crown, pav);
+  if (radius >= 0.045) {
+    const glint = createDiamondSparkle(radius * 2.2, 0.62);
+    glint.position.set(radius * 0.24, radius * 0.22, crownH * 1.05);
+    g.add(glint);
+  }
+  return g;
 }
 
 /** Helper to create a teardrop shape centered around (0, 0) pointing up */

@@ -75,7 +75,7 @@ function App() {
             cursor: "pointer",
           }}
         >
-          Necklace Try-On (Legacy)
+          Necklace Try-On
         </button>
       </nav>
 

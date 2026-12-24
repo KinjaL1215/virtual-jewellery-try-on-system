@@ -35,6 +35,8 @@ export interface EarringSpec {
   thumbOffsetY: number;
   /** Pair horizontal spacing in thumbnail */
   thumbPairGap: number;
+  /** Real studio product photograph */
+  photoUrl?: string;
 }
 
 export const EARRING_CATALOG: EarringSpec[] = [
@@ -60,6 +62,7 @@ export const EARRING_CATALOG: EarringSpec[] = [
     thumbZoom: 1.0,
     thumbOffsetY: -0.58,
     thumbPairGap: 0.52,
+    photoUrl: "/jewellery/drive/BWE13.png",
   },
   {
     id: "evil-eye-chandelier",
@@ -83,6 +86,7 @@ export const EARRING_CATALOG: EarringSpec[] = [
     thumbZoom: 0.96,
     thumbOffsetY: -1.16,
     thumbPairGap: 0.66,
+    photoUrl: "/jewellery/drive/BWE35.png",
   },
   {
     id: "emerald-halo",
@@ -106,6 +110,7 @@ export const EARRING_CATALOG: EarringSpec[] = [
     thumbZoom: 1.05,
     thumbOffsetY: -0.52,
     thumbPairGap: 0.54,
+    photoUrl: "/jewellery/drive/BWE25.png",
   },
   {
     id: "diamond-solitaire",
@@ -129,6 +134,7 @@ export const EARRING_CATALOG: EarringSpec[] = [
     thumbZoom: 1.15,
     thumbOffsetY: -0.06,
     thumbPairGap: 0.48,
+    photoUrl: "/jewellery/drive/BWE12.png",
   },
   {
     id: "twisted-hoop",
@@ -152,5 +158,6 @@ export const EARRING_CATALOG: EarringSpec[] = [
     thumbZoom: 0.98,
     thumbOffsetY: -0.45,
     thumbPairGap: 0.56,
+    photoUrl: "/jewellery/drive/BWE40.png",
   },
 ];
