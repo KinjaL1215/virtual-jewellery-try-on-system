@@ -1,0 +1,13 @@
+# Ring PNG try-on
+
+The existing ring studio continues to use its browser MediaPipe Hand Landmarker and Three.js renderer. It can also upload a transparent ring PNG; the browser sends the original hand photo, selected finger, 21 normalized MediaPipe landmarks, and locally refined finger center/axis/width to `POST /api/ring/try-on`. The FastAPI route returns the composited PNG, using the measured geometry instead of a rough palm-width estimate. It uses Pillow only and runs on CPU.
+
+Run the API from `backend` with `uvicorn app.main:app --reload`. The frontend currently targets `http://127.0.0.1:8000`, consistent with the existing necklace integration. Upload a transparent PNG with a clean alpha channel for best results. The renderer uses uniform resizing and rotation, keeps the source ring colors/design intact, fits the ring's outer width close to the measured finger width, and adds a restrained contact shadow. It does not use generative inpainting or claim to reconstruct hidden finger pixels.
+
+## Model availability and limitations
+
+This checkout contains no `best.pt`, YOLOv5 runtime, or Python MediaPipe package. Hand landmarks are therefore produced by the existing frontend MediaPipe service, not by an unavailable YOLO model. The backend requires those landmarks and returns a validation error if they are malformed. No additional model was downloaded.
+
+The public [Naari Jewelry VTON model card](https://huggingface.co/GaneshGowri/naari-jewelry-vton) describes a Stable Diffusion inpainting pipeline trained with necklace segmentation data. Its example uses a neck mask and necklace prompt; it does not document ring-specific training, ring masks, or preservation of a supplied ring's exact geometry. The model's listed safetensors total about 1.72 GB (about 2.13 GB total repository storage), and its example runs on CUDA while reporting T4x2 training. That makes it a poor drop-in for ring try-on on this AMD/CPU setup and risks changing the uploaded design. It is not downloaded or invoked. The fine-tuned card claims Apache-2.0, but its base model is marked CreativeML OpenRAIL-M; review both licenses and terms before any future use.
+
+For browser hand detection, the existing service attempts the MediaPipe GPU delegate and falls back to CPU. The backend PNG-processing path itself has no CUDA/NVIDIA requirement. A remote GPU deployment would be an optional future path for a ring-specific, reference-preserving model, not a prerequisite for this endpoint.

@@ -2,15 +2,22 @@ export type FingerId = "index" | "middle" | "ring" | "pinky";
 
 export type MetalFinish = "gold" | "rose-gold" | "silver" | "platinum";
 
-export type RingDesignId =
-  | "yellow-trilogy"
-  | "pink-trilogy"
-  | "heart-halo"
-  | "yellow-pear"
+export type ProceduralRingDesignId =
   | "solitaire"
   | "classic-band"
   | "halo"
-  | "pave"
+  | "pave";
+
+export type UploadedRingPhotoId =
+  | "BWR81"
+  | "BWR82"
+  | "BWR84"
+  | "BWR90"
+  | "BWR91";
+
+export type RingDesignId =
+  | ProceduralRingDesignId
+  | UploadedRingPhotoId
   | "custom";
 
 export type InputMode = "upload" | "camera";
@@ -78,7 +85,7 @@ export const FINGER_SPECS: Record<FingerId, FingerLandmarkSpec> = {
     neighbors: [9],
     widthToNeighborRatio: 0.72,
     widthToPalmRatio: 0.215,
-    defaultPlacementT: 0.34,
+    defaultPlacementT: 0.40,
   },
   middle: {
     id: "middle",
@@ -88,7 +95,7 @@ export const FINGER_SPECS: Record<FingerId, FingerLandmarkSpec> = {
     neighbors: [5, 13],
     widthToNeighborRatio: 0.78,
     widthToPalmRatio: 0.222,
-    defaultPlacementT: 0.32,
+    defaultPlacementT: 0.39,
   },
   ring: {
     id: "ring",
@@ -98,7 +105,7 @@ export const FINGER_SPECS: Record<FingerId, FingerLandmarkSpec> = {
     neighbors: [9, 17],
     widthToNeighborRatio: 0.75,
     widthToPalmRatio: 0.205,
-    defaultPlacementT: 0.30,
+    defaultPlacementT: 0.38,
   },
   pinky: {
     id: "pinky",
@@ -108,7 +115,7 @@ export const FINGER_SPECS: Record<FingerId, FingerLandmarkSpec> = {
     neighbors: [13],
     widthToNeighborRatio: 0.66,
     widthToPalmRatio: 0.178,
-    defaultPlacementT: 0.32,
+    defaultPlacementT: 0.39,
   },
 };
 
@@ -176,58 +183,48 @@ export const METAL_FINISH_ORDER: MetalFinish[] = [
 ];
 
 export interface RingDesignSpec {
-  id: Exclude<RingDesignId, "custom">;
+  id: UploadedRingPhotoId;
   label: string;
   description: string;
-  thumbnail?: string;
+  thumbnail: string;
 }
 
 export const RING_DESIGNS: RingDesignSpec[] = [
   {
-    id: "yellow-trilogy",
-    label: "Yellow Radiant Trilogy",
-    description: "Radiant yellow center with round white side stones",
-    thumbnail: "/jewellery/image.png",
+    id: "BWR81",
+    label: "BWR81 · Sunburst Halo",
+    description: "Floral diamond sunburst halo on a gold band",
+    thumbnail: "/jewellery/BWR81.png",
   },
   {
-    id: "pink-trilogy",
-    label: "Pink Pear Trilogy",
-    description: "Radiant pink center with pear white side stones",
-    thumbnail: "/jewellery/image%20copy.png",
+    id: "BWR82",
+    label: "BWR82 · Double Heart",
+    description: "Twin heart-shaped diamond halos in gold",
+    thumbnail: "/jewellery/BWR82.jpeg",
   },
   {
-    id: "heart-halo",
-    label: "Green Heart Halo",
-    description: "Heart diamond with yellow & white double halo",
-    thumbnail: "/jewellery/ring_heart_halo_src.jpg",
+    id: "BWR84",
+    label: "BWR84 · Emerald Bezel",
+    description: "Bezel-set emerald-cut diamond on cutout band",
+    thumbnail: "/jewellery/BWR84.jpeg",
   },
   {
-    id: "yellow-pear",
-    label: "Yellow Pear Bypass",
-    description: "Yellow pear diamond on a pavé bypass band",
-    thumbnail: "/jewellery/ring_yellow_pear_src.jpg",
+    id: "BWR90",
+    label: "BWR90 · Green Blossom",
+    description: "5-petal pavé flower with green center diamond",
+    thumbnail: "/jewellery/BWR90.png",
   },
   {
-    id: "solitaire",
-    label: "Solitaire",
-    description: "6-prong brilliant diamond on a tapered band",
-  },
-  {
-    id: "classic-band",
-    label: "Classic Band",
-    description: "Smooth comfort-fit domed metal band",
-  },
-  {
-    id: "halo",
-    label: "Halo",
-    description: "Center stone framed by micro-pavé accents",
-  },
-  {
-    id: "pave",
-    label: "Pavé Band",
-    description: "Half-eternity band with closely set stones",
+    id: "BWR91",
+    label: "BWR91 · Wide Pavé Emerald",
+    description: "Wide gold band with diagonal pavé & emerald cut",
+    thumbnail: "/jewellery/BWR91.png",
   },
 ];
+
+export function getRingRendererDesignId(id: RingDesignId): RingDesignId {
+  return id;
+}
 
 export interface FingerMetrics {
   fingerId: FingerId;
@@ -269,6 +266,8 @@ export interface FingerMetrics {
   sharpness: number;
   /** Width in pixels used for the occlusion cylinder */
   occlusionWidthPx: number;
+  /** Normalized scene luminance around the finger (0.45..1.15) for realistic lighting match */
+  sceneLuminance: number;
 }
 
 export interface RingRenderConfig {

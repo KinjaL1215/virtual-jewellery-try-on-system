@@ -43,13 +43,23 @@ export class RingRenderer {
   private yellowGemMaterial: THREE.MeshPhysicalMaterial;
   private pinkGemMaterial: THREE.MeshPhysicalMaterial;
   private whiteProngMaterial: THREE.MeshPhysicalMaterial;
-  private currentDesignId: RingDesignId = "yellow-trilogy";
+  private currentDesignId: RingDesignId = "BWR81";
   private currentFinish: MetalFinish = "gold";
   private width = 1;
   private height = 1;
   private gltfLoader = new GLTFLoader();
   private textureLoader = new THREE.TextureLoader();
   private photoTextures = new Map<string, THREE.Texture>();
+  private activePhotoMat: THREE.MeshBasicMaterial | null = null;
+  private activeSheenMat: THREE.MeshBasicMaterial | null = null;
+  private activeSheenTex: THREE.CanvasTexture | null = null;
+  private activeSparkles: Array<{
+    sprite: THREE.Sprite;
+    baseScale: number;
+    phase: number;
+    speed: number;
+  }> = [];
+  private sparkleTexture: THREE.CanvasTexture | null = null;
   private onAssetLoaded?: () => void;
 
   constructor(canvas: HTMLCanvasElement, onAssetLoaded?: () => void) {
@@ -254,7 +264,7 @@ export class RingRenderer {
     thickness: number,
     segments = 72
   ): THREE.Mesh {
-    const innerR = 0.99;
+    const innerR = 1.015;
     const outerR = innerR + thickness;
 
     // 2D cross-section profile revolved around Y axis
@@ -525,6 +535,67 @@ export class RingRenderer {
     return g;
   }
 
+  private getSparkleTexture(): THREE.CanvasTexture {
+    if (this.sparkleTexture) return this.sparkleTexture;
+    const c = document.createElement("canvas");
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      const cx = 64;
+      const cy = 64;
+      // Soft radial diamond glow
+      const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 52);
+      glow.addColorStop(0, "rgba(255, 255, 255, 1)");
+      glow.addColorStop(0.18, "rgba(255, 252, 240, 0.85)");
+      glow.addColorStop(0.45, "rgba(230, 242, 255, 0.25)");
+      glow.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, 128, 128);
+
+      // Sharp 4-point star rays for authentic diamond fire
+      ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+      for (const angle of [0, Math.PI / 2]) {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(0, -60);
+        ctx.quadraticCurveTo(4, -4, 60, 0);
+        ctx.quadraticCurveTo(4, 4, 0, 60);
+        ctx.quadraticCurveTo(-4, 4, -60, 0);
+        ctx.quadraticCurveTo(-4, -4, 0, -60);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.sparkleTexture = tex;
+    return tex;
+  }
+
+  private createSheenTexture(): THREE.CanvasTexture {
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 64;
+    const ctx = c.getContext("2d");
+    if (ctx) {
+      const grad = ctx.createLinearGradient(0, 0, 256, 64);
+      grad.addColorStop(0.0, "rgba(255,255,255,0)");
+      grad.addColorStop(0.38, "rgba(255,255,255,0)");
+      grad.addColorStop(0.5, "rgba(255,252,240,0.22)");
+      grad.addColorStop(0.62, "rgba(255,255,255,0)");
+      grad.addColorStop(1.0, "rgba(255,255,255,0)");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 256, 64);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    return tex;
+  }
+
   /**
    * Builds a photorealistic curved crown mesh from a transparent studio ring PNG,
    * paired with a real 3D metal band that wraps around the occluded finger cylinder.
@@ -538,6 +609,8 @@ export class RingRenderer {
     bandThickness: number
   ): THREE.Group {
     const group = new THREE.Group();
+    this.activeSparkles = [];
+    this.activeSheenMat = null;
 
     // Real 3D comfort-fit band that curves behind the finger occluder
     group.add(this.buildComfortBand(bandHalfHeight, bandThickness));
@@ -574,9 +647,9 @@ export class RingRenderer {
     // Soft shape-matched shadow using the ring cutout's own alpha channel (zero rectangular box!)
     const shadowMat = new THREE.MeshBasicMaterial({
       map: texture,
-      color: 0x1a0e06,
+      color: 0x24140a,
       transparent: true,
-      opacity: 0.16,
+      opacity: 0.12,
       alphaTest: 0.1,
       depthWrite: false,
       side: THREE.FrontSide,
@@ -591,66 +664,128 @@ export class RingRenderer {
     const photoMat = new THREE.MeshBasicMaterial({
       map: texture,
       transparent: true,
-      alphaTest: 0.05,
+      alphaTest: 0.06,
       toneMapped: false,
       depthWrite: true,
       side: THREE.FrontSide,
     });
+    this.activePhotoMat = photoMat;
     const photoMesh = new THREE.Mesh(shellGeo, photoMat);
     photoMesh.renderOrder = 4;
     group.add(photoMesh);
+
+    // Masked specular sheen sweep masked by the ring's alpha so light glides across diamonds & gold
+    if (!this.activeSheenTex) {
+      this.activeSheenTex = this.createSheenTexture();
+    }
+    const sheenMat = new THREE.MeshBasicMaterial({
+      map: this.activeSheenTex,
+      alphaMap: texture,
+      transparent: true,
+      opacity: 0.75,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.FrontSide,
+    });
+    this.activeSheenMat = sheenMat;
+    const sheenMesh = new THREE.Mesh(shellGeo.clone(), sheenMat);
+    sheenMesh.scale.setScalar(1.003);
+    sheenMesh.renderOrder = 5;
+    group.add(sheenMesh);
+
+    // 4-point diamond star glints over the crown gemstones that twinkle with movement
+    const sparkleTex = this.getSparkleTexture();
+    const sparkleSpots: Array<[number, number, number, number, number]> = [
+      [0, crownHeight * 0.06, crownRadius + 0.04, 0.44, 0.0],
+      [-arcWidth * 0.22, crownHeight * 0.14, crownRadius * 0.97, 0.30, 1.4],
+      [arcWidth * 0.24, -crownHeight * 0.08, crownRadius * 0.97, 0.32, 2.7],
+      [-arcWidth * 0.08, -crownHeight * 0.18, crownRadius + 0.02, 0.26, 4.1],
+    ];
+    for (const [sx, sy, sz, baseScale, phase] of sparkleSpots) {
+      const sMat = new THREE.SpriteMaterial({
+        map: sparkleTex,
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.75,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const sprite = new THREE.Sprite(sMat);
+      sprite.position.set(sx, sy, sz);
+      sprite.scale.setScalar(baseScale);
+      sprite.renderOrder = 6;
+      group.add(sprite);
+      this.activeSparkles.push({
+        sprite,
+        baseScale,
+        phase,
+        speed: 0.0032 + phase * 0.0004,
+      });
+    }
 
     return group;
   }
 
   private buildProceduralDesign(designId: Exclude<RingDesignId, "custom">): THREE.Group {
     const group = new THREE.Group();
+    this.activePhotoMat = null;
+    this.activeSheenMat = null;
+    this.activeSparkles = [];
 
-    // Matches user's image.png using the exact high-resolution cutout wrapped on a 3D gold band
-    if (designId === "yellow-trilogy") {
+    if (designId === "BWR81") {
       return this.buildPhotoCrownDesign(
-        "/jewellery/ring_yellow_radiant_front.png",
-        309 / 139,
-        1.70,
-        1.14,
-        0.165,
-        0.145
-      );
-    }
-
-    // Matches user's image copy.png using the exact high-resolution cutout wrapped on a 3D gold band
-    if (designId === "pink-trilogy") {
-      return this.buildPhotoCrownDesign(
-        "/jewellery/ring_pink_pear.png",
-        287 / 144,
-        1.76,
-        1.14,
-        0.165,
-        0.145
-      );
-    }
-
-    // Matches user's green heart double-halo ring
-    if (designId === "heart-halo") {
-      return this.buildPhotoCrownDesign(
-        "/jewellery/ring_heart_halo.png",
-        282 / 202,
-        1.82,
-        1.15,
-        0.16,
-        0.14
-      );
-    }
-
-    // Matches user's yellow pear bypass pavé ring
-    if (designId === "yellow-pear") {
-      return this.buildPhotoCrownDesign(
-        "/jewellery/ring_yellow_pear_front.png",
-        174 / 83,
-        1.94,
-        1.13,
+        "/jewellery/BWR81_crown.png",
+        198 / 207,
+        1.68,
+        1.18,
         0.145,
-        0.135
+        0.155
+      );
+    }
+
+    if (designId === "BWR82") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/BWR82_crown.png",
+        316 / 170,
+        1.92,
+        1.17,
+        0.145,
+        0.155
+      );
+    }
+
+    if (designId === "BWR84") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/BWR84_crown.png",
+        221 / 104,
+        2.58,
+        1.15,
+        0.185,
+        0.165
+      );
+    }
+
+    if (designId === "BWR90") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/BWR90_crown.png",
+        607 / 596,
+        1.78,
+        1.18,
+        0.145,
+        0.155
+      );
+    }
+
+    if (designId === "BWR91") {
+      return this.buildPhotoCrownDesign(
+        "/jewellery/BWR91_crown.png",
+        564 / 279,
+        2.68,
+        1.15,
+        0.24,
+        0.175
       );
     }
 
@@ -912,6 +1047,35 @@ export class RingRenderer {
     // Rotate crown to back of hand when dorsal side faces camera, or hide behind when palm faces camera
     this.ringAnchor.rotation.set(0, metrics.isBackOfHand ? 0 : Math.PI, 0);
 
+    // Keep diamonds bright & crisp while gently harmonizing with scene lighting
+    const luma = metrics.sceneLuminance ?? 0.96;
+    const brilliance = Math.min(1.15, Math.max(0.98, luma * 1.1));
+    this.renderer.toneMappingExposure = 1.08 + luma * 0.18;
+    if (this.activePhotoMat) {
+      this.activePhotoMat.color.setRGB(brilliance, brilliance, brilliance);
+    }
+
+    // Animate specular sheen sweep & diamond star glints with time + hand angle
+    const t = performance.now();
+    const angleInfluence = metrics.angleRad * 0.6 + metrics.tiltZ * 1.4;
+    if (this.activeSheenTex) {
+      this.activeSheenTex.offset.x =
+        (Math.sin(t * 0.0014 + angleInfluence) * 0.35 + 0.5) % 1;
+    }
+    if (this.activeSheenMat) {
+      this.activeSheenMat.opacity = metrics.isBackOfHand ? 0.72 : 0.25;
+    }
+    for (const s of this.activeSparkles) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * s.speed + s.phase + angleInfluence * 2.0);
+      const sharpTwinkle = Math.pow(pulse, 2.2);
+      s.sprite.scale.setScalar(s.baseScale * (0.45 + 0.85 * sharpTwinkle));
+      (s.sprite.material as THREE.SpriteMaterial).opacity = metrics.isBackOfHand
+        ? 0.22 + 0.75 * sharpTwinkle
+        : 0.0;
+      (s.sprite.material as THREE.SpriteMaterial).rotation =
+        angleInfluence * 0.5 + t * 0.0005;
+    }
+
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -925,6 +1089,8 @@ export class RingRenderer {
     this.yellowGemMaterial.dispose();
     this.pinkGemMaterial.dispose();
     this.whiteProngMaterial.dispose();
+    this.sparkleTexture?.dispose();
+    this.activeSheenTex?.dispose();
     this.photoTextures.forEach((t) => t.dispose());
     this.photoTextures.clear();
     this.renderer.dispose();

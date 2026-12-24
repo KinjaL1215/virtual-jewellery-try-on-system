@@ -76,34 +76,38 @@ function lerp(a: number, b: number, t: number): number {
 
 /**
  * Estimates whether the image region around the selected finger is sharp enough
- * using normalized Laplacian variance (completely background-independent).
+ * using normalized Laplacian variance (completely background-independent),
+ * and returns average luminance (0..255) for adaptive ring lighting.
  */
-function measureRegionSharpness(
+function measureRegionSharpnessAndLuma(
   ctx: CanvasRenderingContext2D,
   center: Point2D,
   radiusPx: number,
   w: number,
   h: number
-): number {
+): { sharpness: number; luma: number } {
   const half = clamp(Math.round(radiusPx), 16, 48);
   const x0 = clamp(Math.round(center.x - half), 0, Math.max(0, w - 1));
   const y0 = clamp(Math.round(center.y - half), 0, Math.max(0, h - 1));
   const rw = clamp(half * 2, 1, w - x0);
   const rh = clamp(half * 2, 1, h - y0);
-  if (rw < 12 || rh < 12) return 100;
+  if (rw < 12 || rh < 12) return { sharpness: 100, luma: 145 };
 
   let data: Uint8ClampedArray;
   try {
     data = ctx.getImageData(x0, y0, rw, rh).data;
   } catch {
-    return 100;
+    return { sharpness: 100, luma: 145 };
   }
 
   // Convert to grayscale and sample discrete Laplacian on inner pixels
   const gray = new Float32Array(rw * rh);
+  let lumaSum = 0;
   for (let i = 0; i < rw * rh; i++) {
     const p = i * 4;
-    gray[i] = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    const g = 0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2];
+    gray[i] = g;
+    lumaSum += g;
   }
 
   let sum = 0;
@@ -126,9 +130,10 @@ function measureRegionSharpness(
     }
   }
 
-  if (count === 0) return 100;
+  const luma = lumaSum / (rw * rh);
+  if (count === 0) return { sharpness: 100, luma };
   const mean = sum / count;
-  return sumSq / count - mean * mean;
+  return { sharpness: sumSq / count - mean * mean, luma };
 }
 
 /**
@@ -477,17 +482,21 @@ export function analyzeSelectedFinger(
 
   // 5. Optional blur check & background-independent edge refinement on the finger ROI
   let sharpness = 120;
+  let sceneLuminance = 0.96;
   let widthPx = anatomicalWidthPx;
   let edgeRefined = false;
 
   if (analysisCtx) {
-    sharpness = measureRegionSharpness(
+    const roiStats = measureRegionSharpnessAndLuma(
       analysisCtx,
       centerPx,
       anatomicalWidthPx * 1.15,
       width,
       height
     );
+    sharpness = roiStats.sharpness;
+    // Map skin/scene luma (typically 60..210) -> gentle ring brightness multiplier (0.76..1.05)
+    sceneLuminance = clamp(0.68 + (roiStats.luma / 220) * 0.37, 0.74, 1.05);
 
     const blurThreshold = isVideo ? 16 : 26;
     if (sharpness < blurThreshold) {
@@ -576,6 +585,7 @@ export function analyzeSelectedFinger(
       sharpness,
       // Slight inset on occluder cylinder prevents z-fighting while keeping the ring wrapped tightly
       occlusionWidthPx: widthPx * 0.97,
+      sceneLuminance,
     },
   };
 }

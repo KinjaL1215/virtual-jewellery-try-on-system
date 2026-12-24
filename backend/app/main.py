@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.api.necklace import router as necklace_router
+from app.api.ring import router as ring_router
 
 app = FastAPI(
     title="Virtual Jewellery Try-On System",
@@ -39,6 +40,7 @@ app.mount(
 
 # Register necklace processing API
 app.include_router(necklace_router)
+app.include_router(ring_router)
 
 
 @app.get("/")

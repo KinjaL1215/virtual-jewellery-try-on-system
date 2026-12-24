@@ -349,6 +349,27 @@
   margin-bottom: 10px;
 }
 
+.ring-upload-actions {
+  display: inline-flex;
+  gap: 5px;
+}
+
+.ring-png-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+}
+
+.ring-png-selection span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .finger-grid {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -409,10 +430,11 @@
 .design-btn__thumb {
   width: 100%;
   height: 58px;
-  object-fit: cover;
+  object-fit: contain;
   border-radius: 6px;
   margin-bottom: 7px;
   border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.18);
   display: block;
 }
 

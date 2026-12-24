@@ -12,6 +12,7 @@ import {
   METAL_FINISH_ORDER,
   METAL_FINISHES,
   RING_DESIGNS,
+  getRingRendererDesignId,
   type DetectionState,
   type FingerId,
   type FingerMetrics,
@@ -22,6 +23,7 @@ import {
 import "./RingTryOn.css";
 
 const MAX_IMAGE_DIM = 1280;
+const API_BASE = "http://127.0.0.1:8000";
 
 const INITIAL_DETECTION: DetectionState = {
   code: "idle",
@@ -97,8 +99,12 @@ export default function RingTryOn() {
   const analysisCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const gltfInputRef = useRef<HTMLInputElement>(null);
+  const ringPngInputRef = useRef<HTMLInputElement>(null);
 
   const rendererRef = useRef<RingRenderer | null>(null);
+  const ringPngFileRef = useRef<File | null>(null);
+  const handImageFileRef = useRef<File | null>(null);
+  const ringRenderSequenceRef = useRef(0);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastVideoTimeRef = useRef<number>(-1);
@@ -116,9 +122,10 @@ export default function RingTryOn() {
   const [busy, setBusy] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [hasImage, setHasImage] = useState(false);
+  const [ringPngName, setRingPngName] = useState("");
 
   const [selectedFinger, setSelectedFinger] = useState<FingerId>("ring");
-  const [designId, setDesignId] = useState<RingDesignId>("yellow-trilogy");
+  const [designId, setDesignId] = useState<RingDesignId>("BWR81");
   const [metalFinish, setMetalFinish] = useState<MetalFinish>("gold");
   const [customModelName, setCustomModelName] = useState<string>("");
   const [manualScale, setManualScale] = useState(1.0);
@@ -167,7 +174,7 @@ export default function RingTryOn() {
 
     const renderer = new RingRenderer(glCanvas, () => {
       // Re-render once photo-quality ring cutout textures finish loading
-      if (lastMetricsRef.current) {
+      if (lastMetricsRef.current && !ringPngFileRef.current) {
         renderer.updateAndRender({
           metrics: lastMetricsRef.current,
           viewportWidth: stageSizeRef.current.width,
@@ -189,8 +196,8 @@ export default function RingTryOn() {
 
   // Sync design & metal finish into Three.js renderer
   useEffect(() => {
-    rendererRef.current?.setDesign(designId);
-    if (inputMode === "upload" && metrics) {
+    rendererRef.current?.setDesign(getRingRendererDesignId(designId));
+    if (!ringPngFileRef.current && inputMode === "upload" && metrics) {
       rendererRef.current?.updateAndRender({
         metrics,
         viewportWidth: stageSizeRef.current.width,
@@ -203,7 +210,7 @@ export default function RingTryOn() {
 
   useEffect(() => {
     rendererRef.current?.setMetalFinish(metalFinish);
-    if (inputMode === "upload" && metrics) {
+    if (!ringPngFileRef.current && inputMode === "upload" && metrics) {
       rendererRef.current?.updateAndRender({
         metrics,
         viewportWidth: stageSizeRef.current.width,
@@ -251,6 +258,12 @@ export default function RingTryOn() {
       analysisCtx.clearRect(0, 0, width, height);
       analysisCtx.drawImage(img, 0, 0, width, height);
     }
+    if (ringPngFileRef.current) {
+      const bgCtx = bg.getContext("2d");
+      bgCtx?.clearRect(0, 0, width, height);
+      bgCtx?.drawImage(img, 0, 0, width, height);
+      renderer.hide();
+    }
 
     const { detection: det, metrics: m } = analyzeSelectedFinger(
       lastResultRef.current,
@@ -268,7 +281,7 @@ export default function RingTryOn() {
     setDetection(det);
     setMetrics(m);
 
-    if (m) {
+    if (m && !ringPngFileRef.current) {
       renderer.updateAndRender({
         metrics: m,
         viewportWidth: width,
@@ -287,7 +300,14 @@ export default function RingTryOn() {
         ovCtx.clearRect(0, 0, width, height);
       }
     }
-  }, [getAnalysisCtx, manualScale, positionOffset, selectedFinger, showOverlay]);
+  }, [
+    getAnalysisCtx,
+    manualScale,
+    positionOffset,
+    ringPngName,
+    selectedFinger,
+    showOverlay,
+  ]);
 
   useEffect(() => {
     if (inputMode === "upload" && hasImage && lastResultRef.current) {
@@ -303,6 +323,116 @@ export default function RingTryOn() {
     evaluateUploadedImage,
   ]);
 
+  const renderUploadedRingPng = useCallback(async () => {
+    const handFile = handImageFileRef.current;
+    const ringFile = ringPngFileRef.current;
+    const handLandmarks = lastResultRef.current?.landmarks?.[0];
+    if (
+      !handFile ||
+      !ringFile ||
+      !handLandmarks ||
+      !metrics ||
+      metrics.fingerId !== selectedFingerRef.current
+    ) {
+      return;
+    }
+
+    const requestId = ++ringRenderSequenceRef.current;
+    const form = new FormData();
+    form.append("hand_image", handFile);
+    form.append("ring_image", ringFile);
+    form.append("selected_finger", selectedFingerRef.current);
+    form.append("landmarks", JSON.stringify(handLandmarks));
+    form.append("manual_scale", String(manualScaleRef.current));
+    form.append("position_offset", String(positionOffsetRef.current));
+    const { width, height } = stageSizeRef.current;
+    form.append(
+      "finger_geometry",
+      JSON.stringify({
+        finger_id: metrics.fingerId,
+        center: {
+          x: metrics.centerPx.x / width,
+          y: metrics.centerPx.y / height,
+        },
+        axis: metrics.axisPx,
+        width_ratio: metrics.widthPx / width,
+      })
+    );
+
+    setBusy(true);
+    setError("");
+    setDetection({
+      code: "loading",
+      message: "Fitting the transparent ring PNG to the detected finger...",
+      confidence: 0,
+    });
+    rendererRef.current?.hide();
+
+    try {
+      const response = await fetch(`${API_BASE}/api/ring/try-on`, {
+        method: "POST",
+        body: form,
+      });
+      if (!response.ok) {
+        let detail = "The backend could not render this ring image.";
+        try {
+          const body = await response.json();
+          if (typeof body.detail === "string") detail = body.detail;
+        } catch {
+          // Keep the explicit rendering error when the response is not JSON.
+        }
+        throw new Error(detail);
+      }
+
+      const objectUrl = URL.createObjectURL(await response.blob());
+      try {
+        const resultImage = new Image();
+        resultImage.src = objectUrl;
+        await resultImage.decode();
+        if (requestId !== ringRenderSequenceRef.current) return;
+
+        const bg = bgCanvasRef.current;
+        if (!bg) throw new Error("The hand photo preview is unavailable.");
+        const { width, height } = stageSizeRef.current;
+        bg.width = width;
+        bg.height = height;
+        const ctx = bg.getContext("2d");
+        if (!ctx) throw new Error("Could not update the hand photo preview.");
+        ctx.drawImage(resultImage, 0, 0, width, height);
+        setDetection({
+          code: "ready",
+          message: "Uploaded ring PNG fitted to the selected finger.",
+          confidence: metrics.confidence,
+        });
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    } catch (e) {
+      if (requestId !== ringRenderSequenceRef.current) return;
+      const message =
+        e instanceof Error ? e.message : "Could not render the uploaded ring PNG.";
+      setError(message);
+      setDetection({ code: "error", message, confidence: 0 });
+    } finally {
+      if (requestId === ringRenderSequenceRef.current) setBusy(false);
+    }
+  }, [metrics]);
+
+  useEffect(() => {
+    if (inputMode === "upload" && ringPngName && hasImage && metrics) {
+      void renderUploadedRingPng();
+    }
+  }, [
+    hasImage,
+    inputMode,
+    manualScale,
+    metrics,
+    positionOffset,
+    renderUploadedRingPng,
+    ringPngName,
+    selectedFinger,
+  ]);
+
   // Process uploaded hand photo
   const handleImageFile = useCallback(
     async (file: File) => {
@@ -315,6 +445,10 @@ export default function RingTryOn() {
       setInputMode("upload");
       setError("");
       setBusy(true);
+      handImageFileRef.current = file;
+      lastResultRef.current = null;
+      setMetrics(null);
+      ringRenderSequenceRef.current++;
       setDetection({
         code: "loading",
         message: "Loading MediaPipe Hand Landmarker & analyzing fingers...",
@@ -378,7 +512,7 @@ export default function RingTryOn() {
         setDetection(det);
         setMetrics(m);
 
-        if (m) {
+        if (m && !ringPngFileRef.current) {
           rendererRef.current?.updateAndRender({
             metrics: m,
             viewportWidth: w,
@@ -408,6 +542,32 @@ export default function RingTryOn() {
     },
     [getAnalysisCtx, stopCamera]
   );
+
+  const handleRingPngUpload = (file: File) => {
+    if (file.type !== "image/png") {
+      setError("Upload a transparent PNG ring image.");
+      return;
+    }
+    ringPngFileRef.current = file;
+    setRingPngName(file.name);
+    setError("");
+    rendererRef.current?.hide();
+  };
+
+  const clearRingPng = () => {
+    ringRenderSequenceRef.current++;
+    ringPngFileRef.current = null;
+    setRingPngName("");
+    setError("");
+    if (!ringPngFileRef.current && inputMode === "upload" && metrics) {
+      rendererRef.current?.updateAndRender({
+        metrics,
+        viewportWidth: stageSizeRef.current.width,
+        viewportHeight: stageSizeRef.current.height,
+        manualScale,
+      });
+    }
+  };
 
   // Live camera detection loop
   const runCameraLoop = useCallback(() => {
@@ -876,13 +1036,23 @@ export default function RingTryOn() {
           <div>
             <div className="control-section__label">
               <span>2. Ring Design</span>
-              <button
-                className="btn btn--ghost"
-                style={{ padding: "2px 8px", fontSize: "0.72rem" }}
-                onClick={() => gltfInputRef.current?.click()}
-              >
-                + GLB / GLTF
-              </button>
+              <span className="ring-upload-actions">
+                <button
+                  className="btn btn--ghost"
+                  style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                  disabled={inputMode !== "upload"}
+                  onClick={() => ringPngInputRef.current?.click()}
+                >
+                  + Ring PNG
+                </button>
+                <button
+                  className="btn btn--ghost"
+                  style={{ padding: "2px 8px", fontSize: "0.72rem" }}
+                  onClick={() => gltfInputRef.current?.click()}
+                >
+                  + GLB / GLTF
+                </button>
+              </span>
             </div>
             <div className="design-grid">
               {RING_DESIGNS.map((d) => (
@@ -911,6 +1081,14 @@ export default function RingTryOn() {
               >
                 Custom: {customModelName}
               </button>
+            )}
+            {ringPngName && (
+              <div className="ring-png-selection">
+                <span>PNG: {ringPngName}</span>
+                <button className="btn btn--ghost" onClick={clearRingPng}>
+                  Use 3D ring
+                </button>
+              </div>
             )}
           </div>
 
@@ -1070,6 +1248,17 @@ export default function RingTryOn() {
         onChange={(e) => {
           const file = e.target.files?.[0];
           if (file) handleCustomModelUpload(file);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={ringPngInputRef}
+        type="file"
+        accept="image/png,.png"
+        className="hidden-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) handleRingPngUpload(file);
           e.target.value = "";
         }}
       />

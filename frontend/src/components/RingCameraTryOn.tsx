@@ -6,9 +6,11 @@ import {
   FingerMetricsSmoother,
 } from "../utils/fingerGeometry";
 import {
+  getRingRendererDesignId,
   RING_DESIGNS,
   type FingerMetrics,
   type RingDesignSpec,
+  type ProceduralRingDesignId,
 } from "../types/ring";
 import "./EarringTryOn.css";
 
@@ -20,58 +22,40 @@ interface RingCatalogMeta {
 }
 
 const RING_META: Record<RingDesignSpec["id"], RingCatalogMeta> = {
-  "yellow-trilogy": {
-    collection: "Signature High Jewellery",
-    price: "$2,850",
-    metal: "18k Yellow Gold",
-    stone: "Radiant Yellow Diamond & Side Stones",
+  BWR81: {
+    collection: "Uploaded ring",
+    price: "Catalog price not set",
+    metal: "See original photo",
+    stone: "See original photo",
   },
-  "pink-trilogy": {
-    collection: "Atelier Rose",
-    price: "$3,120",
-    metal: "18k Rose & Yellow Gold",
-    stone: "Radiant Pink & Pear White Diamonds",
+  BWR82: {
+    collection: "Uploaded ring",
+    price: "Catalog price not set",
+    metal: "See original photo",
+    stone: "See original photo",
   },
-  "heart-halo": {
-    collection: "Emerald Garden",
-    price: "$3,480",
-    metal: "18k Yellow Gold & Platinum",
-    stone: "Heart Diamond with Double Halo",
+  BWR84: {
+    collection: "Uploaded ring",
+    price: "Catalog price not set",
+    metal: "See original photo",
+    stone: "See original photo",
   },
-  "yellow-pear": {
-    collection: "Modern Bypass",
-    price: "$2,290",
-    metal: "18k Yellow Gold",
-    stone: "Yellow Pear Diamond & Pavé Band",
+  BWR90: {
+    collection: "Uploaded ring",
+    price: "Catalog price not set",
+    metal: "See original photo",
+    stone: "See original photo",
   },
-  solitaire: {
-    collection: "Timeless Bridal",
-    price: "$1,950",
-    metal: "18k Yellow Gold",
-    stone: "6-Prong Round Brilliant Diamond",
-  },
-  "classic-band": {
-    collection: "Everyday Fine",
-    price: "$680",
-    metal: "18k Yellow Gold",
-    stone: "Comfort-Fit Domed Band",
-  },
-  halo: {
-    collection: "Radiance",
-    price: "$2,150",
-    metal: "18k Yellow Gold",
-    stone: "Round Center with Micro-Pavé Halo",
-  },
-  pave: {
-    collection: "Luminance",
-    price: "$1,120",
-    metal: "18k Yellow Gold",
-    stone: "Half-Eternity Pavé Diamonds",
+  BWR91: {
+    collection: "Uploaded ring",
+    price: "Catalog price not set",
+    metal: "See original photo",
+    stone: "See original photo",
   },
 };
 
 /** Clean studio vector fallback for procedural rings without a photo thumbnail */
-function renderProceduralThumb(id: RingDesignSpec["id"]): ReactElement {
+function renderProceduralThumb(id: ProceduralRingDesignId): ReactElement {
   if (id === "classic-band") {
     return (
       <svg viewBox="0 0 80 80" width="84%" height="84%" aria-hidden="true">
@@ -287,7 +271,7 @@ export default function RingCameraTryOn() {
     const nextIdx = wrapIndex(idx, RING_DESIGNS.length);
     setActiveIndex(nextIdx);
     const design = RING_DESIGNS[nextIdx];
-    rendererRef.current?.setDesign(design.id);
+    rendererRef.current?.setDesign(getRingRendererDesignId(design.id));
     if (lastMetricsRef.current) {
       rendererRef.current?.updateAndRender({
         metrics: lastMetricsRef.current,
@@ -357,10 +341,12 @@ export default function RingCameraTryOn() {
             });
           }
         });
-        renderer.setDesign(RING_DESIGNS[activeIndex].id);
+        renderer.setDesign(getRingRendererDesignId(RING_DESIGNS[activeIndex].id));
         rendererRef.current = renderer;
       } else {
-        rendererRef.current.setDesign(RING_DESIGNS[activeIndex].id);
+        rendererRef.current.setDesign(
+          getRingRendererDesignId(RING_DESIGNS[activeIndex].id)
+        );
       }
 
       const [stream] = await Promise.all([
@@ -689,11 +675,7 @@ export default function RingCameraTryOn() {
                       })`,
                     }}
                   >
-                    {item.thumbnail ? (
-                      <img src={item.thumbnail} alt={item.label} />
-                    ) : (
-                      renderProceduralThumb(item.id)
-                    )}
+                    <img src={item.thumbnail} alt={item.label} />
                   </button>
                 );
               })}
@@ -739,11 +721,7 @@ export default function RingCameraTryOn() {
       {(status === "closed" || status === "error") && (
         <div className="closed-overlay">
           <div className="closed-preview-pair">
-            {activeDesign.thumbnail ? (
-              <img src={activeDesign.thumbnail} alt={activeDesign.label} />
-            ) : (
-              renderProceduralThumb(activeDesign.id)
-            )}
+            <img src={activeDesign.thumbnail} alt={activeDesign.label} />
           </div>
           <h1 className="closed-title">Virtual Ring Try-On</h1>
           <p className="closed-subtitle">
@@ -779,11 +757,7 @@ export default function RingCameraTryOn() {
 
             <div className="product-header">
               <div className="product-thumb-lg">
-                {activeDesign.thumbnail ? (
-                  <img src={activeDesign.thumbnail} alt={activeDesign.label} />
-                ) : (
-                  renderProceduralThumb(activeDesign.id)
-                )}
+                <img src={activeDesign.thumbnail} alt={activeDesign.label} />
               </div>
               <div>
                 <div className="product-collection">{activeMeta.collection}</div>
