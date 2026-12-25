@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { handLandmarkerService } from "../services/handLandmarker";
 import { RingRenderer } from "../services/ringRenderer";
 import {
@@ -54,8 +61,9 @@ const RING_META: Record<RingDesignSpec["id"], RingCatalogMeta> = {
   },
 };
 
-/** Clean studio vector fallback for procedural rings without a photo thumbnail */
-function renderProceduralThumb(id: ProceduralRingDesignId): ReactElement {
+function renderProceduralThumb(
+  id: ProceduralRingDesignId
+): ReactElement {
   if (id === "classic-band") {
     return (
       <svg viewBox="0 0 80 80" width="84%" height="84%" aria-hidden="true">
@@ -87,6 +95,7 @@ function renderProceduralThumb(id: ProceduralRingDesignId): ReactElement {
       </svg>
     );
   }
+
   if (id === "pave") {
     return (
       <svg viewBox="0 0 80 80" width="84%" height="84%" aria-hidden="true">
@@ -120,6 +129,7 @@ function renderProceduralThumb(id: ProceduralRingDesignId): ReactElement {
       </svg>
     );
   }
+
   if (id === "halo") {
     return (
       <svg viewBox="0 0 80 80" width="84%" height="84%" aria-hidden="true">
@@ -170,7 +180,7 @@ function renderProceduralThumb(id: ProceduralRingDesignId): ReactElement {
       </svg>
     );
   }
-  // Solitaire default
+
   return (
     <svg viewBox="0 0 80 80" width="84%" height="84%" aria-hidden="true">
       <defs>
@@ -200,20 +210,43 @@ function renderProceduralThumb(id: ProceduralRingDesignId): ReactElement {
         stroke="#b4c5e3"
         strokeWidth="0.9"
       />
-      <line x1="34" y1="35" x2="40" y2="24" stroke="#ffffff" strokeWidth="0.9" />
-      <line x1="46" y1="35" x2="40" y2="24" stroke="#ffffff" strokeWidth="0.9" />
-      <line x1="30" y1="24" x2="50" y2="24" stroke="#ffffff" strokeWidth="0.8" />
+      <line
+        x1="34"
+        y1="35"
+        x2="40"
+        y2="24"
+        stroke="#ffffff"
+        strokeWidth="0.9"
+      />
+      <line
+        x1="46"
+        y1="35"
+        x2="40"
+        y2="24"
+        stroke="#ffffff"
+        strokeWidth="0.9"
+      />
+      <line
+        x1="30"
+        y1="24"
+        x2="50"
+        y2="24"
+        stroke="#ffffff"
+        strokeWidth="0.8"
+      />
     </svg>
   );
 }
 
-/** Smooth circular index wrap */
 function wrapIndex(idx: number, len: number): number {
   return ((idx % len) + len) % len;
 }
 
-/** Signed shortest offset from activeIndex to itemIndex on a circular ring */
-function shortestOffset(itemIndex: number, activeIndex: number, len: number): number {
+function shortestOffset(
+  itemIndex: number,
+  activeIndex: number,
+  len: number
+): number {
   let d = itemIndex - activeIndex;
   if (d > len / 2) d -= len;
   if (d < -len / 2) d += len;
@@ -228,13 +261,21 @@ export default function RingCameraTryOn() {
   const rafRef = useRef<number | null>(null);
   const rendererRef = useRef<RingRenderer | null>(null);
   const smootherRef = useRef(new FingerMetricsSmoother());
+
   const lastVideoTimeRef = useRef<number>(-1);
+  const lastDetectionTimeRef = useRef<number>(0);
+
+  // Keep the ring visible briefly when tracking temporarily fails.
+  const TRACKING_GRACE_MS = 300;
+
   const stageSizeRef = useRef({ width: 1280, height: 720 });
   const lastMetricsRef = useRef<FingerMetrics | null>(null);
   const touchStartXRef = useRef<number | null>(null);
 
   const [activeIndex, setActiveIndex] = useState(0);
-  const [status, setStatus] = useState<"loading" | "active" | "closed" | "error">("loading");
+  const [status, setStatus] = useState<
+    "loading" | "active" | "closed" | "error"
+  >("loading");
   const [errorMsg, setErrorMsg] = useState("");
   const [buyModalOpen, setBuyModalOpen] = useState(false);
   const [shareSnapshot, setShareSnapshot] = useState<string | null>(null);
@@ -257,11 +298,14 @@ export default function RingCameraTryOn() {
       if (!analysisCanvasRef.current) {
         analysisCanvasRef.current = document.createElement("canvas");
       }
+
       const c = analysisCanvasRef.current;
+
       if (c.width !== w || c.height !== h) {
         c.width = w;
         c.height = h;
       }
+
       return c.getContext("2d", { willReadFrequently: true });
     },
     []
@@ -270,8 +314,13 @@ export default function RingCameraTryOn() {
   const selectRing = useCallback((idx: number) => {
     const nextIdx = wrapIndex(idx, RING_DESIGNS.length);
     setActiveIndex(nextIdx);
+
     const design = RING_DESIGNS[nextIdx];
-    rendererRef.current?.setDesign(getRingRendererDesignId(design.id));
+
+    rendererRef.current?.setDesign(
+      getRingRendererDesignId(design.id)
+    );
+
     if (lastMetricsRef.current) {
       rendererRef.current?.updateAndRender({
         metrics: lastMetricsRef.current,
@@ -282,7 +331,6 @@ export default function RingCameraTryOn() {
     }
   }, []);
 
-  // Keyboard navigation matching carousel UX
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (buyModalOpen || shareSnapshot) {
@@ -292,40 +340,61 @@ export default function RingCameraTryOn() {
         }
         return;
       }
+
       if (status !== "active") return;
-      if (e.key === "ArrowLeft") selectRing(activeIndex - 1);
-      if (e.key === "ArrowRight") selectRing(activeIndex + 1);
+
+      if (e.key === "ArrowLeft") {
+        selectRing(activeIndex - 1);
+      }
+
+      if (e.key === "ArrowRight") {
+        selectRing(activeIndex + 1);
+      }
     };
+
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeIndex, buyModalOpen, selectRing, shareSnapshot, status]);
+  }, [
+    activeIndex,
+    buyModalOpen,
+    selectRing,
+    shareSnapshot,
+    status,
+  ]);
 
   const stopSession = useCallback(() => {
     if (rafRef.current !== null) {
       cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
+
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+
     lastVideoTimeRef.current = -1;
+    lastDetectionTimeRef.current = 0;
     lastMetricsRef.current = null;
+
     smootherRef.current.reset();
     rendererRef.current?.hide();
   }, []);
 
   const startSession = useCallback(async () => {
     stopSession();
+
     setStatus("loading");
     setErrorMsg("");
 
     try {
       const video = videoRef.current;
       const glCanvas = glCanvasRef.current;
+
       if (!video || !glCanvas) {
         throw new Error("Camera preview not ready.");
       }
@@ -341,7 +410,11 @@ export default function RingCameraTryOn() {
             });
           }
         });
-        renderer.setDesign(getRingRendererDesignId(RING_DESIGNS[activeIndex].id));
+
+        renderer.setDesign(
+          getRingRendererDesignId(RING_DESIGNS[activeIndex].id)
+        );
+
         rendererRef.current = renderer;
       } else {
         rendererRef.current.setDesign(
@@ -363,11 +436,14 @@ export default function RingCameraTryOn() {
 
       streamRef.current = stream;
       video.srcObject = stream;
+
       await video.play();
 
       const vw = video.videoWidth || 1280;
       const vh = video.videoHeight || 720;
+
       stageSizeRef.current = { width: vw, height: vh };
+
       rendererRef.current.resize(vw, vh);
 
       setStatus("active");
@@ -375,23 +451,36 @@ export default function RingCameraTryOn() {
       const runLoop = () => {
         const v = videoRef.current;
         const renderer = rendererRef.current;
+
         if (!v || !renderer) return;
 
-        if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+        if (
+          v.readyState >= 2 &&
+          v.videoWidth > 0 &&
+          v.videoHeight > 0
+        ) {
           const w = v.videoWidth;
           const h = v.videoHeight;
 
-          if (stageSizeRef.current.width !== w || stageSizeRef.current.height !== h) {
+          if (
+            stageSizeRef.current.width !== w ||
+            stageSizeRef.current.height !== h
+          ) {
             stageSizeRef.current = { width: w, height: h };
             renderer.resize(w, h);
           }
 
+          // Process only new camera frames.
           if (v.currentTime !== lastVideoTimeRef.current) {
             lastVideoTimeRef.current = v.currentTime;
+
             const now = performance.now();
+
+            // Detect hand landmarks on every new video frame.
             const result = handLandmarkerService.detectVideo(v, now);
 
             const analysisCtx = getAnalysisCtx(w, h);
+
             if (analysisCtx) {
               analysisCtx.save();
               analysisCtx.translate(w, 0);
@@ -400,37 +489,67 @@ export default function RingCameraTryOn() {
               analysisCtx.restore();
             }
 
-            const { metrics: rawMetrics } = analyzeSelectedFinger(result, {
-              fingerId: "ring",
-              width: w,
-              height: h,
-              positionOffset: 0,
-              mirrored: true,
-              analysisCtx,
-              isVideo: true,
-            });
+            const { metrics: rawMetrics } = analyzeSelectedFinger(
+              result,
+              {
+                fingerId: "ring",
+                width: w,
+                height: h,
+                positionOffset: 0,
+                mirrored: true,
+                analysisCtx,
+                isVideo: true,
+              }
+            );
 
             if (rawMetrics) {
+              // Finger detected: update the existing ring position.
               const smoothed = smootherRef.current.smooth(rawMetrics);
+
+              lastDetectionTimeRef.current = now;
               lastMetricsRef.current = smoothed;
+
               renderer.updateAndRender({
                 metrics: smoothed,
                 viewportWidth: w,
                 viewportHeight: h,
                 manualScale: 1.0,
               });
-              // Update displayed ring size gently (only when BUY NOW sheet is open)
+
               if (smoothed.estimatedRingSizeUS > 0) {
                 setDetectedSize((prev) =>
-                  prev === null || Math.abs(prev - smoothed.estimatedRingSizeUS) >= 0.25
-                    ? Number(smoothed.estimatedRingSizeUS.toFixed(1))
+                  prev === null ||
+                  Math.abs(
+                    prev - smoothed.estimatedRingSizeUS
+                  ) >= 0.25
+                    ? Number(
+                        smoothed.estimatedRingSizeUS.toFixed(1)
+                      )
                     : prev
                 );
               }
             } else {
-              smootherRef.current.reset();
-              lastMetricsRef.current = null;
-              renderer.hide();
+              // Detection failed temporarily.
+              const trackingAge =
+                now - lastDetectionTimeRef.current;
+
+              if (
+                lastMetricsRef.current &&
+                trackingAge <= TRACKING_GRACE_MS
+              ) {
+                // Keep the previous ring position briefly.
+                renderer.updateAndRender({
+                  metrics: lastMetricsRef.current,
+                  viewportWidth: w,
+                  viewportHeight: h,
+                  manualScale: 1.0,
+                });
+              } else {
+                // Tracking has been lost for too long.
+                smootherRef.current.reset();
+                lastMetricsRef.current = null;
+                renderer.hide();
+              }
             }
           }
         }
@@ -442,9 +561,18 @@ export default function RingCameraTryOn() {
     } catch (err) {
       stopSession();
       setStatus("error");
-      if (err instanceof DOMException && err.name === "NotAllowedError") {
-        setErrorMsg("Camera access is needed to try on rings in real time.");
-      } else if (err instanceof DOMException && err.name === "NotFoundError") {
+
+      if (
+        err instanceof DOMException &&
+        err.name === "NotAllowedError"
+      ) {
+        setErrorMsg(
+          "Camera access is needed to try on rings in real time."
+        );
+      } else if (
+        err instanceof DOMException &&
+        err.name === "NotFoundError"
+      ) {
         setErrorMsg("No camera was detected on this device.");
       } else {
         setErrorMsg(
@@ -457,9 +585,9 @@ export default function RingCameraTryOn() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [getAnalysisCtx, stopSession]);
 
-  // Auto-launch live camera immediately on mount, clean up on unmount
   useEffect(() => {
     startSession();
+
     return () => {
       stopSession();
       rendererRef.current?.dispose();
@@ -469,10 +597,10 @@ export default function RingCameraTryOn() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Captures a composited mirrored video + unmirrored 3D ring snapshot */
   const handleShareSnapshot = useCallback(() => {
     const video = videoRef.current;
     const glCanvas = glCanvasRef.current;
+
     if (!video || !glCanvas || video.videoWidth === 0) return;
 
     const vw = video.videoWidth;
@@ -481,15 +609,16 @@ export default function RingCameraTryOn() {
     const out = document.createElement("canvas");
     out.width = vw;
     out.height = vh;
+
     const ctx = out.getContext("2d");
     if (!ctx) return;
 
-    // Mirror video to match display; ring GL canvas is already in mirrored coords
     ctx.save();
     ctx.translate(vw, 0);
     ctx.scale(-1, 1);
     ctx.drawImage(video, 0, 0, vw, vh);
     ctx.restore();
+
     ctx.drawImage(glCanvas, 0, 0, vw, vh);
 
     setFlashKey((k) => k + 1);
@@ -498,22 +627,32 @@ export default function RingCameraTryOn() {
 
   const handleDownloadSnapshot = useCallback(() => {
     if (!shareSnapshot) return;
+
     const a = document.createElement("a");
     a.href = shareSnapshot;
     a.download = `${activeDesign.id}-ring-try-on.png`;
     a.click();
+
     showToast("Photo saved to device");
   }, [activeDesign.id, shareSnapshot, showToast]);
 
   const handleNativeShare = useCallback(async () => {
     if (!shareSnapshot) return;
+
     try {
       const res = await fetch(shareSnapshot);
       const blob = await res.blob();
-      const file = new File([blob], `${activeDesign.id}-ring-try-on.png`, {
-        type: "image/png",
-      });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+
+      const file = new File(
+        [blob],
+        `${activeDesign.id}-ring-try-on.png`,
+        { type: "image/png" }
+      );
+
+      if (
+        navigator.canShare &&
+        navigator.canShare({ files: [file] })
+      ) {
         await navigator.share({
           title: activeDesign.label,
           text: `Trying on ${activeDesign.label}`,
@@ -522,26 +661,39 @@ export default function RingCameraTryOn() {
         return;
       }
     } catch {
-      // Cancelled or unsupported — fall back to download
+      // Cancelled or unsupported: fall back to download.
     }
+
     handleDownloadSnapshot();
-  }, [activeDesign.id, activeDesign.label, handleDownloadSnapshot, shareSnapshot]);
+  }, [
+    activeDesign.id,
+    activeDesign.label,
+    handleDownloadSnapshot,
+    shareSnapshot,
+  ]);
 
   const onTouchStart = (e: React.TouchEvent) => {
     touchStartXRef.current = e.touches[0].clientX;
   };
+
   const onTouchEnd = (e: React.TouchEvent) => {
     if (touchStartXRef.current === null) return;
-    const dx = e.changedTouches[0].clientX - touchStartXRef.current;
+
+    const dx =
+      e.changedTouches[0].clientX -
+      touchStartXRef.current;
+
     touchStartXRef.current = null;
+
     if (Math.abs(dx) > 36) {
-      selectRing(dx < 0 ? activeIndex + 1 : activeIndex - 1);
+      selectRing(
+        dx < 0 ? activeIndex + 1 : activeIndex - 1
+      );
     }
   };
 
   return (
     <main className="tryon-stage">
-      {/* Live mirrored camera stream */}
       <video
         ref={videoRef}
         className="tryon-video"
@@ -550,19 +702,17 @@ export default function RingCameraTryOn() {
         autoPlay
       />
 
-      {/* Pixel-locked ring WebGL overlay (already mirrored inside analyzeSelectedFinger) */}
       <canvas
         ref={glCanvasRef}
         className="tryon-canvas tryon-canvas--unmirrored"
       />
 
-      {/* Subtle framing vignette matching reference video contrast */}
       <div className="tryon-vignette" />
 
-      {/* Camera flash feedback on snapshot */}
-      {flashKey > 0 && <div key={flashKey} className="flash-overlay" />}
+      {flashKey > 0 && (
+        <div key={flashKey} className="flash-overlay" />
+      )}
 
-      {/* Top-Left Share button */}
       {status === "active" && (
         <button
           type="button"
@@ -582,7 +732,6 @@ export default function RingCameraTryOn() {
         </button>
       )}
 
-      {/* Top-Right Close button */}
       {status === "active" && (
         <button
           type="button"
@@ -611,7 +760,6 @@ export default function RingCameraTryOn() {
         </button>
       )}
 
-      {/* Exact Video-Matched Bottom Controls: BUY NOW pill + Circular Carousel + Dots */}
       {status === "active" && (
         <div className="bottom-hud">
           <button
@@ -633,28 +781,49 @@ export default function RingCameraTryOn() {
               aria-label="Previous ring"
               onClick={() => selectRing(activeIndex - 1)}
             >
-              <svg width="11" height="12" viewBox="0 0 10 12" fill="currentColor">
+              <svg
+                width="11"
+                height="12"
+                viewBox="0 0 10 12"
+                fill="currentColor"
+              >
                 <path d="M9.5 0.6L0.8 6l8.7 5.4V0.6z" />
               </svg>
             </button>
 
             <div className="carousel-track-viewport">
               {RING_DESIGNS.map((item, idx) => {
-                const offset = shortestOffset(idx, activeIndex, RING_DESIGNS.length);
+                const offset = shortestOffset(
+                  idx,
+                  activeIndex,
+                  RING_DESIGNS.length
+                );
+
                 const abs = Math.abs(offset);
                 const isActive = offset === 0;
                 const isVisible = abs <= 2;
 
-                const size = isActive ? 66 : abs === 1 ? 48 : 38;
+                const size = isActive
+                  ? 66
+                  : abs === 1
+                    ? 48
+                    : 38;
+
                 const translateX =
                   offset === 0
                     ? 0
                     : offset === -1
-                    ? -68
-                    : offset === 1
-                    ? 68
-                    : offset * 62;
-                const opacity = isActive ? 1 : abs === 1 ? 0.96 : 0;
+                      ? -68
+                      : offset === 1
+                        ? 68
+                        : offset * 62;
+
+                const opacity = isActive
+                  ? 1
+                  : abs === 1
+                    ? 0.96
+                    : 0;
+
                 const zIndex = 10 - abs;
 
                 return (
@@ -662,20 +831,28 @@ export default function RingCameraTryOn() {
                     key={item.id}
                     type="button"
                     aria-label={`Try on ${item.label}`}
-                    className={`carousel-thumb-btn ${isActive ? "is-active" : ""}`}
+                    className={`carousel-thumb-btn ${
+                      isActive ? "is-active" : ""
+                    }`}
                     onClick={() => selectRing(idx)}
                     style={{
                       width: size,
                       height: size,
                       opacity,
                       zIndex,
-                      pointerEvents: isVisible && abs <= 1 ? "auto" : "none",
+                      pointerEvents:
+                        isVisible && abs <= 1
+                          ? "auto"
+                          : "none",
                       transform: `translate(-50%, -50%) translateX(${translateX}px) scale(${
                         isVisible ? 1 : 0.6
                       })`,
                     }}
                   >
-                    <img src={item.thumbnail} alt={item.label} />
+                    <img
+                      src={item.thumbnail}
+                      alt={item.label}
+                    />
                   </button>
                 );
               })}
@@ -687,13 +864,22 @@ export default function RingCameraTryOn() {
               aria-label="Next ring"
               onClick={() => selectRing(activeIndex + 1)}
             >
-              <svg width="11" height="12" viewBox="0 0 10 12" fill="currentColor">
+              <svg
+                width="11"
+                height="12"
+                viewBox="0 0 10 12"
+                fill="currentColor"
+              >
                 <path d="M0.5 0.6L9.2 6L0.5 11.4V0.6z" />
               </svg>
             </button>
           </div>
 
-          <div className="carousel-dots" role="tablist" aria-label="Ring styles">
+          <div
+            className="carousel-dots"
+            role="tablist"
+            aria-label="Ring styles"
+          >
             {RING_DESIGNS.map((item, idx) => (
               <button
                 key={item.id}
@@ -701,7 +887,9 @@ export default function RingCameraTryOn() {
                 role="tab"
                 aria-selected={idx === activeIndex}
                 aria-label={item.label}
-                className={`carousel-dot ${idx === activeIndex ? "active" : ""}`}
+                className={`carousel-dot ${
+                  idx === activeIndex ? "active" : ""
+                }`}
                 onClick={() => selectRing(idx)}
               />
             ))}
@@ -709,43 +897,55 @@ export default function RingCameraTryOn() {
         </div>
       )}
 
-      {/* Minimal loading overlay while camera & HandLandmarker spin up */}
       {status === "loading" && (
         <div className="tryon-loader">
           <div className="loader-ring" />
-          <div className="loader-text">Preparing ring try-on…</div>
+          <div className="loader-text">
+            Preparing ring try-on…
+          </div>
         </div>
       )}
 
-      {/* Clean closed / camera-permission screen */}
       {(status === "closed" || status === "error") && (
         <div className="closed-overlay">
           <div className="closed-preview-pair">
-            <img src={activeDesign.thumbnail} alt={activeDesign.label} />
+            <img
+              src={activeDesign.thumbnail}
+              alt={activeDesign.label}
+            />
           </div>
-          <h1 className="closed-title">Virtual Ring Try-On</h1>
+
+          <h1 className="closed-title">
+            Virtual Ring Try-On
+          </h1>
+
           <p className="closed-subtitle">
             {status === "error"
               ? errorMsg
               : "Show your hand to the camera and swipe through rings one by one in real time."}
           </p>
+
           <button
             type="button"
             className="closed-cta"
             onClick={startSession}
           >
-            {status === "error" ? "Enable Camera" : "Start Try-On"}
+            {status === "error"
+              ? "Enable Camera"
+              : "Start Try-On"}
           </button>
         </div>
       )}
 
-      {/* BUY NOW quick-view drawer (keeps live AR camera running behind it) */}
       {buyModalOpen && (
         <div
           className="sheet-backdrop"
           onClick={() => setBuyModalOpen(false)}
         >
-          <div className="sheet-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="sheet-card"
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
               className="sheet-close"
@@ -757,34 +957,57 @@ export default function RingCameraTryOn() {
 
             <div className="product-header">
               <div className="product-thumb-lg">
-                <img src={activeDesign.thumbnail} alt={activeDesign.label} />
+                <img
+                  src={activeDesign.thumbnail}
+                  alt={activeDesign.label}
+                />
               </div>
+
               <div>
-                <div className="product-collection">{activeMeta.collection}</div>
-                <div className="product-name">{activeDesign.label}</div>
-                <div className="product-price">{activeMeta.price}</div>
+                <div className="product-collection">
+                  {activeMeta.collection}
+                </div>
+                <div className="product-name">
+                  {activeDesign.label}
+                </div>
+                <div className="product-price">
+                  {activeMeta.price}
+                </div>
               </div>
             </div>
 
-            <p className="product-desc">{activeDesign.description}</p>
+            <p className="product-desc">
+              {activeDesign.description}
+            </p>
 
             <div className="product-specs">
               <div className="spec-box">
                 <div className="spec-label">Metal</div>
-                <div className="spec-val">{activeMeta.metal}</div>
+                <div className="spec-val">
+                  {activeMeta.metal}
+                </div>
               </div>
+
               <div className="spec-box">
                 <div className="spec-label">Stone</div>
-                <div className="spec-val">{activeMeta.stone}</div>
+                <div className="spec-val">
+                  {activeMeta.stone}
+                </div>
               </div>
+
               <div className="spec-box">
                 <div className="spec-label">Finger</div>
-                <div className="spec-val">Ring Finger</div>
+                <div className="spec-val">
+                  Ring Finger
+                </div>
               </div>
+
               <div className="spec-box">
                 <div className="spec-label">Est. Size</div>
                 <div className="spec-val">
-                  {detectedSize ? `US ${detectedSize}` : "Show hand"}
+                  {detectedSize
+                    ? `US ${detectedSize}`
+                    : "Show hand"}
                 </div>
               </div>
             </div>
@@ -794,11 +1017,14 @@ export default function RingCameraTryOn() {
               className="sheet-primary-btn"
               onClick={() => {
                 setBuyModalOpen(false);
-                showToast(`Added ${activeDesign.label} to bag`);
+                showToast(
+                  `Added ${activeDesign.label} to bag`
+                );
               }}
             >
               Add to Bag — {activeMeta.price}
             </button>
+
             <button
               type="button"
               className="sheet-secondary-btn"
@@ -810,13 +1036,15 @@ export default function RingCameraTryOn() {
         </div>
       )}
 
-      {/* Share / Save Snapshot Sheet */}
       {shareSnapshot && (
         <div
           className="sheet-backdrop"
           onClick={() => setShareSnapshot(null)}
         >
-          <div className="sheet-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="sheet-card"
+            onClick={(e) => e.stopPropagation()}
+          >
             <button
               type="button"
               className="sheet-close"
@@ -825,11 +1053,20 @@ export default function RingCameraTryOn() {
             >
               ×
             </button>
-            <div className="product-collection">Share Your Look</div>
-            <div className="product-name">{activeDesign.label}</div>
+
+            <div className="product-collection">
+              Share Your Look
+            </div>
+
+            <div className="product-name">
+              {activeDesign.label}
+            </div>
 
             <div className="snapshot-preview">
-              <img src={shareSnapshot} alt="Virtual ring try-on snapshot" />
+              <img
+                src={shareSnapshot}
+                alt="Virtual ring try-on snapshot"
+              />
             </div>
 
             <button
@@ -839,6 +1076,7 @@ export default function RingCameraTryOn() {
             >
               Share Photo
             </button>
+
             <button
               type="button"
               className="sheet-secondary-btn"
@@ -850,7 +1088,9 @@ export default function RingCameraTryOn() {
         </div>
       )}
 
-      {toast && <div className="tryon-toast">{toast}</div>}
+      {toast && (
+        <div className="tryon-toast">{toast}</div>
+      )}
     </main>
   );
 }

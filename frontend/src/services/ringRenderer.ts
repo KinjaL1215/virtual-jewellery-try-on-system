@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import {
   METAL_FINISHES,
@@ -7,6 +6,7 @@ import {
   type MetalFinish,
   type RingDesignId,
 } from "../types/ring";
+import { createJewelryStudioEnvironment } from "../utils/studioEnv";
 
 export interface RingUpdateParams {
   metrics: FingerMetrics;
@@ -30,7 +30,7 @@ export class RingRenderer {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.OrthographicCamera;
-  private envRT: THREE.WebGLRenderTarget;
+  private envTex: THREE.Texture;
   private rootGroup: THREE.Group;
   private ringAnchor: THREE.Group;
   private occluderMesh: THREE.Mesh;
@@ -82,13 +82,9 @@ export class RingRenderer {
 
     this.scene = new THREE.Scene();
 
-    // Procedural studio environment for crisp metallic reflections (no external HDR required)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRT = pmrem.fromScene(roomEnv, 0.04);
-    this.scene.environment = this.envRT.texture;
-    roomEnv.dispose();
-    pmrem.dispose();
+    // Procedural HDRI studio environment for crisp metallic & gemstone reflections
+    this.envTex = createJewelryStudioEnvironment(this.renderer);
+    this.scene.environment = this.envTex;
 
     // Orthographic camera matching pixel space so 3D ring aligns precisely with 2D landmarks
     this.camera = new THREE.OrthographicCamera(-320, 320, 240, -240, -2000, 2000);
@@ -101,28 +97,32 @@ export class RingRenderer {
     this.metalMaterial = this.createMetalMaterial(this.currentFinish);
     this.gemMaterial = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
-      metalness: 0.05,
-      roughness: 0.02,
-      transmission: 0.88,
+      metalness: 0.02,
+      roughness: 0.015,
+      transmission: 0.92,
       ior: 2.417, // Diamond refractive index
+      dispersion: 0.044,
       thickness: 0.9,
+      specularIntensity: 1.0,
       reflectivity: 1.0,
       clearcoat: 1.0,
       clearcoatRoughness: 0.02,
-      envMapIntensity: 2.4,
+      envMapIntensity: 2.25,
       attenuationColor: new THREE.Color(0xf4f8ff),
-      attenuationDistance: 1.4,
+      attenuationDistance: 1.6,
     });
     this.accentGemMaterial = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
-      metalness: 0.08,
-      roughness: 0.04,
-      transmission: 0.82,
+      metalness: 0.03,
+      roughness: 0.03,
+      transmission: 0.86,
       ior: 2.417,
-      thickness: 0.4,
+      dispersion: 0.036,
+      thickness: 0.45,
+      specularIntensity: 1.0,
       clearcoat: 1.0,
       clearcoatRoughness: 0.03,
-      envMapIntensity: 2.2,
+      envMapIntensity: 2.1,
     });
     // Fancy canary yellow radiant diamond (matches image.png)
     this.yellowGemMaterial = new THREE.MeshPhysicalMaterial({
@@ -295,41 +295,130 @@ export class RingRenderer {
   /**
    * Builds a multi-faceted brilliant-cut gemstone pointing along +Y.
    */
+
+  /**
+   * Builds a faceted brilliant-cut gemstone with a table, crown,
+   * girdle, pavilion and culet.
+   */
   private buildBrilliantDiamond(
     radius: number,
     material: THREE.Material = this.gemMaterial
   ): THREE.Group {
-    const g = new THREE.Group();
-    const crownH = radius * 0.36;
-    const tableR = radius * 0.58;
-    const pavilionH = radius * 0.88;
+    const group = new THREE.Group();
 
-    const crownGeo = new THREE.CylinderGeometry(tableR, radius, crownH, 8, 1);
-    crownGeo.translate(0, crownH / 2, 0);
-    const crown = new THREE.Mesh(crownGeo, material);
-    crown.renderOrder = 3;
+    const segments = 16;
+    const tableSegments = 8;
 
-    const pavilionGeo = new THREE.ConeGeometry(radius, pavilionH, 8, 1);
-    pavilionGeo.rotateX(Math.PI);
-    pavilionGeo.translate(0, -pavilionH / 2, 0);
-    const pavilion = new THREE.Mesh(pavilionGeo, material);
-    pavilion.renderOrder = 3;
+    const crownHeight = radius * 0.34;
+    const pavilionHeight = radius * 0.82;
+    const tableRadius = radius * 0.52;
+    const lowerRadius = radius * 0.38;
 
-    // Slight facet offset for authentic sparkle
-    const innerFlash = new THREE.OctahedronGeometry(radius * 0.6, 0);
-    const flashMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.28,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const flash = new THREE.Mesh(innerFlash, flashMat);
-    flash.position.y = crownH * 0.2;
-    flash.renderOrder = 4;
+    const positions: number[] = [];
 
-    g.add(crown, pavilion, flash);
-    return g;
+    const addTriangle = (
+      a: THREE.Vector3,
+      b: THREE.Vector3,
+      c: THREE.Vector3
+    ) => {
+      positions.push(
+        a.x, a.y, a.z,
+        b.x, b.y, b.z,
+        c.x, c.y, c.z
+      );
+    };
+
+    const makeRing = (
+      r: number,
+      y: number,
+      count: number,
+      offset = 0
+    ): THREE.Vector3[] => {
+      return Array.from({ length: count }, (_, i) => {
+        const angle = (i / count) * Math.PI * 2 + offset;
+        return new THREE.Vector3(
+          Math.cos(angle) * r,
+          y,
+          Math.sin(angle) * r
+        );
+      });
+    };
+
+    // Diamond geometry rings
+    const girdle = makeRing(radius, 0, segments);
+    const table = makeRing(
+      tableRadius,
+      crownHeight,
+      tableSegments
+    );
+    const lowerGirdle = makeRing(
+      lowerRadius,
+      -radius * 0.35,
+      tableSegments,
+      Math.PI / 8
+    );
+
+    const tableCenter = new THREE.Vector3(0, crownHeight, 0);
+    const culet = new THREE.Vector3(0, -pavilionHeight, 0);
+
+    // Flat table facets
+    for (let i = 0; i < tableSegments; i++) {
+      addTriangle(
+        tableCenter,
+        table[i],
+        table[(i + 1) % tableSegments]
+      );
+    }
+
+    // Crown facets
+    for (let i = 0; i < tableSegments; i++) {
+      const j = i * 2;
+      const next = (j + 1) % segments;
+      const nextNext = (j + 2) % segments;
+
+      addTriangle(table[i], girdle[j], girdle[next]);
+      addTriangle(
+        table[i],
+        girdle[next],
+        table[(i + 1) % tableSegments]
+      );
+      addTriangle(
+        table[(i + 1) % tableSegments],
+        girdle[next],
+        girdle[nextNext]
+      );
+    }
+
+    // Pavilion facets
+    for (let i = 0; i < tableSegments; i++) {
+      const j = i * 2;
+      const next = (j + 1) % segments;
+      const nextNext = (j + 2) % segments;
+
+      const lower = lowerGirdle[i];
+      const lowerNext = lowerGirdle[(i + 1) % tableSegments];
+
+      addTriangle(girdle[j], lower, girdle[next]);
+      addTriangle(girdle[next], lower, lowerNext);
+      addTriangle(girdle[next], lowerNext, girdle[nextNext]);
+
+      addTriangle(lower, culet, lowerNext);
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute(
+      "position",
+      new THREE.Float32BufferAttribute(positions, 3)
+    );
+    geometry.computeVertexNormals();
+
+    const diamond = new THREE.Mesh(geometry, material);
+    diamond.renderOrder = 3;
+    diamond.castShadow = true;
+
+    group.add(diamond);
+
+    return group;
   }
 
   /**
@@ -1080,7 +1169,7 @@ export class RingRenderer {
   }
 
   dispose(): void {
-    this.envRT.dispose();
+    this.envTex.dispose();
     this.occluderMesh.geometry.dispose();
     (this.occluderMesh.material as THREE.Material).dispose();
     this.metalMaterial.dispose();

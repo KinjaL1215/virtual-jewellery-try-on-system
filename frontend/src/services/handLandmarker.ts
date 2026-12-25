@@ -64,12 +64,12 @@ export class HandLandmarkerService {
       }
 
       const commonOptions = {
-        runningMode: mode,
-        numHands: 1,
-        minHandDetectionConfidence: 0.5,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5,
-      };
+  runningMode: mode,
+  numHands: 1,
+  minHandDetectionConfidence: 0.5,
+  minHandPresenceConfidence: 0.4,
+  minTrackingConfidence: 0.35,
+};
 
       // Try GPU delegate first for real-time speed; fall back to CPU automatically.
       try {

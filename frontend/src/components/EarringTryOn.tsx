@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FaceLandmarker } from "@mediapipe/tasks-vision";
-import {
-  calculateJewelleryTransforms,
-  drawARAsset,
-  getCoverMapping,
-} from "../ar/arEngine";
-import type { NormalizedLandmark } from "../ar/coordinates";
+import type { FaceLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
+import { Earring3DRenderer } from "../ar/earring3DRenderer";
 import { AR_EARRINGS, type ARJewelleryItem } from "../ar/jewelleryCatalog";
-import { createARFaceLandmarker } from "../ar/landmarkers";
-import { smoothTransform, type JewelleryTransform } from "../ar/smoothing";
+import { visionLandmarkerService } from "../ar/landmarkers";
 import "./EarringTryOn.css";
 
 function wrapIndex(idx: number, len: number): number {
@@ -28,10 +22,10 @@ export default function EarringTryOn() {
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
   const landmarkerRef = useRef<FaceLandmarker | null>(null);
+  const renderer3DRef = useRef<Earring3DRenderer | null>(null);
   const lastVideoTimeRef = useRef<number>(-1);
-  const faceLandmarksRef = useRef<NormalizedLandmark[][]>([]);
-  const imagesRef = useRef<Record<number, HTMLImageElement>>({});
-  const previousRef = useRef<Record<string, JewelleryTransform | null>>({});
+  const lastFrameTimeRef = useRef<number>(0);
+  const faceLandmarksRef = useRef<NormalizedLandmark[] | undefined>(undefined);
   const touchStartXRef = useRef<number | null>(null);
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -53,19 +47,12 @@ export default function EarringTryOn() {
     }, 2200);
   }, []);
 
-  // Preload all earring AR PNGs
-  useEffect(() => {
-    for (const item of AR_EARRINGS) {
-      const img = new Image();
-      img.src = item.ar_asset_url;
-      imagesRef.current[item.id] = img;
-    }
-  }, []);
-
   const selectEarring = useCallback((idx: number) => {
     const nextIdx = wrapIndex(idx, AR_EARRINGS.length);
     setActiveIndex(nextIdx);
-    activeItemRef.current = AR_EARRINGS[nextIdx];
+    const item = AR_EARRINGS[nextIdx];
+    activeItemRef.current = item;
+    renderer3DRef.current?.setEarringId(item.id);
   }, []);
 
   useEffect(() => {
@@ -97,12 +84,11 @@ export default function EarringTryOn() {
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
-    if (landmarkerRef.current) {
-      landmarkerRef.current.close();
-      landmarkerRef.current = null;
+    if (renderer3DRef.current) {
+      renderer3DRef.current.dispose();
+      renderer3DRef.current = null;
     }
-    faceLandmarksRef.current = [];
-    previousRef.current = {};
+    faceLandmarksRef.current = undefined;
     lastVideoTimeRef.current = -1;
   }, []);
 
@@ -127,7 +113,7 @@ export default function EarringTryOn() {
             height: { ideal: 720 },
           },
         }),
-        createARFaceLandmarker(),
+        visionLandmarkerService.getFaceLandmarker(),
       ]);
 
       streamRef.current = stream;
@@ -136,81 +122,44 @@ export default function EarringTryOn() {
       video.srcObject = stream;
       await video.play();
 
-      setStatus("active");
+      const renderer3D = new Earring3DRenderer(canvas);
+      renderer3D.setEarringId(activeItemRef.current.id);
+      renderer3DRef.current = renderer3D;
 
-      const renderLoop = () => {
+      setStatus("active");
+      lastFrameTimeRef.current = performance.now();
+
+      const renderLoop = (now: number) => {
         const v = videoRef.current;
-        const c = canvasRef.current;
         const tracker = landmarkerRef.current;
-        if (!v || !c || !tracker) return;
+        const r3d = renderer3DRef.current;
+        if (!v || !tracker || !r3d) return;
+
+        const dt = Math.min(
+          Math.max((now - lastFrameTimeRef.current) / 1000, 1 / 120),
+          0.05
+        );
+        lastFrameTimeRef.current = now;
 
         if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
           if (v.currentTime !== lastVideoTimeRef.current) {
-            const result = tracker.detectForVideo(v, performance.now());
-            faceLandmarksRef.current = result.faceLandmarks || [];
+            try {
+              const result = tracker.detectForVideo(v, now);
+              faceLandmarksRef.current = result.faceLandmarks?.[0];
+            } catch {
+              // Skip transient MediaPipe timestamp error
+            }
             lastVideoTimeRef.current = v.currentTime;
           }
 
-          const displayW = v.clientWidth || 1;
-          const displayH = v.clientHeight || 1;
-          const dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-          if (
-            c.width !== Math.round(displayW * dpr) ||
-            c.height !== Math.round(displayH * dpr)
-          ) {
-            c.width = Math.round(displayW * dpr);
-            c.height = Math.round(displayH * dpr);
-          }
-
-          const ctx = c.getContext("2d");
-          if (ctx) {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            ctx.clearRect(0, 0, displayW, displayH);
-
-            const nativeW = v.videoWidth || displayW;
-            const nativeH = v.videoHeight || displayH;
-            const coverMap = getCoverMapping(nativeW, nativeH, displayW, displayH);
-            const virtualCanvas = {
-              width: coverMap.scaleX,
-              height: coverMap.scaleY,
-            };
-
-            const faceLandmarks = faceLandmarksRef.current?.[0] || [];
-            const item = activeItemRef.current;
-            const current = calculateJewelleryTransforms({
-              category: "earrings",
-              faceLandmarks,
-              poseLandmarks: [],
-              jewellery: item,
-              canvas: virtualCanvas,
-            });
-
-            if (Object.keys(current).length) {
-              const smoothed: Record<string, JewelleryTransform | null> = {};
-              for (const [key, transform] of Object.entries(current)) {
-                if (transform) {
-                  const shifted: JewelleryTransform = {
-                    ...transform,
-                    x: transform.x + coverMap.offsetX,
-                    y: transform.y + coverMap.offsetY,
-                  };
-                  smoothed[key] = smoothTransform(
-                    previousRef.current[key],
-                    shifted,
-                    0.35
-                  );
-                } else {
-                  smoothed[key] = null;
-                }
-              }
-              previousRef.current = smoothed;
-
-              const image = imagesRef.current[item.id];
-              drawARAsset(ctx, image, smoothed.left, false);
-              drawARAsset(ctx, image, smoothed.right, true);
-            }
-          }
+          r3d.updateAndRender(
+            faceLandmarksRef.current,
+            v.videoWidth,
+            v.videoHeight,
+            dt,
+            now,
+            activeItemRef.current.scale || 1.0
+          );
         }
 
         rafRef.current = requestAnimationFrame(renderLoop);
@@ -242,37 +191,23 @@ export default function EarringTryOn() {
 
   const handleShareSnapshot = useCallback(() => {
     const video = videoRef.current;
-    const arCanvas = canvasRef.current;
-    if (!video || !arCanvas || video.videoWidth === 0) return;
+    const glCanvas = canvasRef.current;
+    if (!video || !glCanvas || video.videoWidth === 0) return;
 
-    const displayW = video.clientWidth || video.videoWidth;
-    const displayH = video.clientHeight || video.videoHeight;
-    const coverMap = getCoverMapping(
-      video.videoWidth,
-      video.videoHeight,
-      displayW,
-      displayH
-    );
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
 
     const out = document.createElement("canvas");
-    out.width = displayW;
-    out.height = displayH;
+    out.width = vw;
+    out.height = vh;
     const ctx = out.getContext("2d");
     if (!ctx) return;
 
     ctx.save();
-    ctx.translate(displayW, 0);
     ctx.scale(-1, 1);
-    ctx.drawImage(
-      video,
-      coverMap.offsetX,
-      coverMap.offsetY,
-      coverMap.scaleX,
-      coverMap.scaleY
-    );
+    ctx.drawImage(video, -vw, 0, vw, vh);
+    ctx.drawImage(glCanvas, -vw, 0, vw, vh);
     ctx.restore();
-
-    ctx.drawImage(arCanvas, 0, 0, displayW, displayH);
 
     setFlashKey((k) => k + 1);
     setShareSnapshot(out.toDataURL("image/png"));
@@ -332,11 +267,8 @@ export default function EarringTryOn() {
         autoPlay
       />
 
-      {/* Unmirrored 2D AR canvas (landmarks already mirrored in calculateEarringTransform) */}
-      <canvas
-        ref={canvasRef}
-        className="tryon-canvas tryon-canvas--unmirrored"
-      />
+      {/* Mirrored 3D PBR WebGL overlay matching video pixel space 1:1 */}
+      <canvas ref={canvasRef} className="tryon-canvas" />
 
       {/* Subtle framing vignette */}
       <div className="tryon-vignette" />
@@ -495,7 +427,7 @@ export default function EarringTryOn() {
       {status === "loading" && (
         <div className="tryon-loader">
           <div className="loader-ring" />
-          <div className="loader-text">Preparing earring try-on…</div>
+          <div className="loader-text">Preparing 3D earring try-on…</div>
         </div>
       )}
 
@@ -509,7 +441,7 @@ export default function EarringTryOn() {
           <p className="closed-subtitle">
             {status === "error"
               ? errorMsg
-              : "Try on earrings in real time with smooth face landmark tracking."}
+              : "Try on 3D PBR earrings in real time with face occlusion and natural swing."}
           </p>
           <button
             type="button"
@@ -565,7 +497,7 @@ export default function EarringTryOn() {
               </div>
               <div className="spec-box">
                 <div className="spec-label">Fit</div>
-                <div className="spec-val">Auto Ear-Lobe</div>
+                <div className="spec-val">Auto 3D Ear-Lobe</div>
               </div>
             </div>
 

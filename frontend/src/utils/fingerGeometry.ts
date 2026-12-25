@@ -6,6 +6,7 @@ import {
   type FingerMetrics,
   type Point2D,
 } from "../types/ring";
+import { AngleOneEuroFilter, OneEuroFilter } from "./oneEuroFilter";
 
 export interface FingerAnalysisResult {
   detection: DetectionState;
@@ -414,7 +415,25 @@ export function analyzeSelectedFinger(
     };
   }
 
-  // 3. Occlusion / overlapping adjacent fingers check
+  // 3. Edge-on hand rejection: when the hand is rotated ~75-90 deg sideways,
+  // palm plane cross-product collapses and ring projection becomes unstable.
+  const vPalm1 = { x: allLandmarksPx[5].x - wristPx.x, y: allLandmarksPx[5].y - wristPx.y };
+  const vPalm2 = { x: allLandmarksPx[17].x - wristPx.x, y: allLandmarksPx[17].y - wristPx.y };
+  const palmAreaRatio =
+    Math.abs(vPalm1.x * vPalm2.y - vPalm1.y * vPalm2.x) /
+    (Math.max(1, Math.hypot(vPalm1.x, vPalm1.y) * Math.hypot(vPalm2.x, vPalm2.y)));
+  if (palmAreaRatio < 0.14) {
+    return {
+      detection: {
+        code: "bad_angle",
+        message: "Your hand is turned edge-on. Rotate your hand slightly toward the camera.",
+        confidence: handednessScore * 0.5,
+      },
+      metrics: null,
+    };
+  }
+
+  // 4. Occlusion / overlapping adjacent fingers check
   let minNeighborMcpDist = Infinity;
   let neighborWeightedWidthSum = 0;
   let neighborWeightCount = 0;
@@ -591,50 +610,77 @@ export function analyzeSelectedFinger(
 }
 
 /**
- * Smooths FingerMetrics across live video frames to eliminate landmark jitter
- * while snapping immediately on finger change or large rapid movement.
+ * Smooths FingerMetrics across live video frames using adaptive One-Euro Filters
+ * to eliminate landmark jitter while snapping immediately on finger change or rapid jumps.
  */
 export class FingerMetricsSmoother {
   private prev: FingerMetrics | null = null;
+  private lastTs = 0;
+  private fCenterX = new OneEuroFilter(2.8, 0.08, 1.0);
+  private fCenterY = new OneEuroFilter(2.8, 0.08, 1.0);
+
+  private fWidth = new OneEuroFilter(1.05, 0.03, 1.0);
+  private fOccWidth = new OneEuroFilter(1.05, 0.03, 1.0);
+
+  private fAngle = new AngleOneEuroFilter(2.5, 0.08, 1.0);
+  private fTilt = new OneEuroFilter(1.8, 0.06, 1.0);
 
   reset(): void {
     this.prev = null;
+    this.lastTs = 0;
+    this.fCenterX.reset();
+    this.fCenterY.reset();
+    this.fWidth.reset();
+    this.fOccWidth.reset();
+    this.fAngle.reset();
+    this.fTilt.reset();
   }
 
-  smooth(next: FingerMetrics, alpha = 0.34): FingerMetrics {
+  smooth(next: FingerMetrics, _alpha = 0.34): FingerMetrics {
+    const now = performance.now();
+    const dt =
+      this.lastTs > 0
+        ? clamp((now - this.lastTs) / 1000, 1 / 120, 0.06)
+        : 1 / 60;
+    this.lastTs = now;
+
     if (!this.prev || this.prev.fingerId !== next.fingerId) {
+      this.reset();
+      this.lastTs = now;
       this.prev = next;
+      this.fCenterX.filter(next.centerPx.x, dt);
+      this.fCenterY.filter(next.centerPx.y, dt);
+      this.fWidth.filter(next.widthPx, dt);
+      this.fOccWidth.filter(next.occlusionWidthPx, dt);
+      this.fAngle.filter(next.angleRad, dt);
+      this.fTilt.filter(next.tiltZ, dt);
       return next;
     }
 
     const jump = dist(this.prev.centerPx, next.centerPx);
     if (jump > next.palmLengthPx * 0.45) {
+      this.reset();
+      this.lastTs = now;
       this.prev = next;
       return next;
     }
 
-    // Dynamic alpha: faster response when moving, steadier when still
-    const motionFactor = clamp(jump / (next.widthPx * 0.35), 0, 1);
-    const a = lerp(alpha * 0.7, Math.min(0.75, alpha * 1.9), motionFactor);
-
-    const axisX = lerp(this.prev.axisPx.x, next.axisPx.x, a);
-    const axisY = lerp(this.prev.axisPx.y, next.axisPx.y, a);
-    const axisLen = Math.hypot(axisX, axisY) || 1;
-    const axisPx = { x: axisX / axisLen, y: axisY / axisLen };
+    const angleRad = this.fAngle.filter(next.angleRad, dt);
+    const axisPx = { x: Math.cos(angleRad), y: Math.sin(angleRad) };
     const normalPx = { x: -axisPx.y, y: axisPx.x };
 
     const smoothed: FingerMetrics = {
       ...next,
       centerPx: {
-        x: lerp(this.prev.centerPx.x, next.centerPx.x, a),
-        y: lerp(this.prev.centerPx.y, next.centerPx.y, a),
+        x: this.fCenterX.filter(next.centerPx.x, dt),
+        y: this.fCenterY.filter(next.centerPx.y, dt),
       },
       axisPx,
       normalPx,
-      widthPx: lerp(this.prev.widthPx, next.widthPx, a * 0.85),
-      occlusionWidthPx: lerp(this.prev.occlusionWidthPx, next.occlusionWidthPx, a * 0.85),
-      angleRad: Math.atan2(axisPx.y, axisPx.x),
-      tiltZ: lerp(this.prev.tiltZ, next.tiltZ, a),
+      widthPx: this.fWidth.filter(next.widthPx, dt),
+      occlusionWidthPx: this.fOccWidth.filter(next.occlusionWidthPx, dt),
+      angleRad,
+      tiltZ: this.fTilt.filter(next.tiltZ, dt),
     };
 
     this.prev = smoothed;

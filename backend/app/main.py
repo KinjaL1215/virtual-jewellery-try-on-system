@@ -5,6 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from app.api.ear import router as ear_router
 from app.api.necklace import router as necklace_router
 from app.api.ring import router as ring_router
 
@@ -38,7 +39,8 @@ app.mount(
     name="generated"
 )
 
-# Register necklace processing API
+# Register jewellery processing APIs
+app.include_router(ear_router)
 app.include_router(necklace_router)
 app.include_router(ring_router)
 
