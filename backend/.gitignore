@@ -1,0 +1,22 @@
+# Python virtual environment
+.venv/
+venv/
+
+# Python cache & bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+
+# Environment secrets
+.env
+
+# Runtime generated uploads/cutouts/models (remove these lines if you want to commit seed data)
+data/uploads/*
+data/cutouts/*
+data/models/*
+data/catalog.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db

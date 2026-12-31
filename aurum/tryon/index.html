@@ -1,0 +1,40 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Jewellery try-on</title>
+<style>
+:root{color-scheme:dark}body{margin:0;background:#152b2a;color:#f2ede1;font:16px/1.5 "Gill Sans",Optima,sans-serif}
+main{max-width:1000px;margin:auto;padding:1rem;display:flex;flex-wrap:wrap;gap:1.5rem}h1{width:100%;margin:0;font-weight:500}
+.stage{flex:3 1 420px}canvas{width:100%;background:#0d1d1c;border:6px solid #b99a5b;box-sizing:border-box}.mirror{transform:scaleX(-1)}
+aside{flex:1 1 240px;display:grid;gap:.7rem;align-content:start}label{display:grid}
+button{font:inherit;padding:.5rem .8rem;background:none;color:inherit;border:1px solid #b99a5b;cursor:pointer}
+button[aria-pressed=true]{background:#b99a5b;color:#152b2a}
+[hidden]{display:none!important}
+</style>
+<main><h1>Try on jewellery</h1>
+<div class="stage"><canvas id="view" width="1280" height="720"></canvas><p id="status" role="status">Start your camera or choose a photo.</p></div>
+<aside>
+<div><button data-mode="ring" aria-pressed="true">Ring</button> <button data-mode="earrings" aria-pressed="false">Earrings</button> <button data-mode="necklace" aria-pressed="false">Necklace</button> <button data-mode="bracelet" aria-pressed="false">Bracelet</button></div>
+<button id="camera">Start camera</button>
+<label>Use a photo <input id="photo" type="file" accept="image/*"></label>
+<label id="styleRow">Ring view <select id="style"><option value="0">My design (3D curved)</option><option value="1">3D ring, 1 stone</option><option value="3">3D ring, 3 stones</option><option value="5">3D ring, 5 stones</option></select></label>
+<label id="turnPhotoRow">Straighten ring photo <input id="photoTurn" type="range" min="-180" max="180" value="0"></label>
+<button id="ai3d">Make AI 3D model from this ring photo</button>
+<label id="fingerRow">Finger <select id="finger"><option>thumb</option><option>index</option><option>middle</option><option selected>ring</option><option>little</option></select></label>
+<label>Metal <input id="metal" type="color" value="#e0b84c"></label>
+<label>Stone <input id="gem" type="color" value="#7fd4f0"></label>
+<label>Size <input id="scale" type="range" min=".6" max="2" step=".02" value="1"></label>
+<label>Move sideways <input id="dx" type="range" min="-1" max="1" step=".02" value="0"></label>
+<label>Move up or down <input id="dy" type="range" min="-1" max="1" step=".02" value="0"></label>
+<label>Your jewellery image (plain background, or a GLB model) <input id="piece" type="file" accept="image/*,.glb"></label>
+<label id="backRow" style="grid-auto-flow:column;justify-content:start;gap:.4rem"><input id="back" type="checkbox" checked> Hide the back of the band</label>
+<div id="turnRow" hidden style="display:grid;gap:.4rem">
+<label>Tilt 3D model <input id="rx" type="range" min="-180" max="180" value="0"></label>
+<label>Turn 3D model <input id="ry" type="range" min="-180" max="180" value="0"></label>
+<label>Spin 3D model <input id="rz" type="range" min="-180" max="180" value="0"></label>
+</div>
+<label>Trim top of ring photo <input id="cutTop" type="range" min="0" max=".45" step=".01" value="0"></label>
+<label>Trim bottom of ring photo <input id="cutBottom" type="range" min="0" max=".45" step=".01" value="0"></label>
+<p id="note" role="alert"></p>
+<button id="save">Save picture</button>
+</aside></main>
+<script type="importmap">{"imports":{"three":"/node_modules/three/build/three.module.js","three/addons/":"/node_modules/three/examples/jsm/"}}</script>
+<script type="module" src="app.js"></script></html>

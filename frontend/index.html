@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Aurum — Fine Jewellery Virtual Try-On</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230e7c7e'/%3E%3Ccircle cx='32' cy='36' r='15' fill='none' stroke='%23f5d88f' stroke-width='5'/%3E%3Cpolygon points='32,9 40,19 32,25 24,19' fill='%23ffffff'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./css/styles.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three/build/three.module.js",
+        "three/addons/": "./vendor/three/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="promo-bar">
+    Complimentary Insured Shipping · <strong>100% Off on Making Charges</strong> · Instant Virtual Try-On Available on Every Design
+  </div>
+
+  <!-- Sticky Storefront Header -->
+  <header class="header">
+    <div class="header-inner">
+      <div class="brand" id="brandHome" title="Aurum Fine Jewellery">
+        <div class="brand-mark">A</div>
+        <div>
+          <span class="brand-name">AURUM</span>
+          <span class="brand-tag">Fine Jewellery</span>
+        </div>
+      </div>
+
+      <div class="search-wrap">
+        <span class="search-icon" aria-hidden="true">⌕</span>
+        <input id="searchInput" type="search" placeholder="Search rings, necklaces, earrings, bracelets…" aria-label="Search jewellery">
+      </div>
+
+      <div class="header-actions">
+        <button id="btnWishlistFilter" class="icon-btn" title="Show saved wishlist">
+          <span aria-hidden="true">♡</span>
+          <span>Wishlist</span>
+          <span id="wishCount" class="count-pill">0</span>
+        </button>
+        <button id="btnOpenAdmin" class="btn-primary">
+          <span>+ Admin Upload</span>
+        </button>
+      </div>
+    </div>
+
+    <nav class="cat-strip" aria-label="Jewellery categories" id="categoryTabs">
+      <button class="cat-chip active" data-cat="all">All Designs</button>
+      <button class="cat-chip" data-cat="ring">Rings</button>
+      <button class="cat-chip" data-cat="necklace">Necklaces</button>
+      <button class="cat-chip" data-cat="earrings">Earrings</button>
+      <button class="cat-chip" data-cat="bracelet">Bracelets</button>
+    </nav>
+  </header>
+
+  <!-- Storefront Main Layout -->
+  <main class="store-wrap">
+    <!-- Left Filter Rail -->
+    <aside class="filters" aria-label="Filter jewellery">
+      <div class="filters-head">
+        <h2>Filters</h2>
+        <button id="btnClearFilters" class="link-btn">Clear all</button>
+      </div>
+
+      <div class="filter-group">
+        <p class="filter-title">Weight</p>
+        <div id="weightFilters">
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="weight" value="all" checked><span>All weights</span></span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="weight" value="1-2"><span>1gram – 2grams</span></span><span class="filter-count" data-wcount="1-2">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="weight" value="2-3"><span>2grams – 3grams</span></span><span class="filter-count" data-wcount="2-3">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="weight" value="3-4"><span>3grams – 4grams</span></span><span class="filter-count" data-wcount="3-4">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="weight" value="4-5"><span>4grams – 5grams</span></span><span class="filter-count" data-wcount="4-5">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="weight" value="5-10"><span>5grams – 10grams</span></span><span class="filter-count" data-wcount="5-10">0</span></label>
+        </div>
+      </div>
+
+      <div class="filter-group">
+        <p class="filter-title">Metal</p>
+        <div id="metalFilters">
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="metal" value="all" checked><span>All metals</span></span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="metal" value="Yellow Gold"><span>Yellow Gold</span></span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="metal" value="Rose Gold"><span>Rose Gold</span></span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="metal" value="White Gold"><span>White Gold</span></span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="metal" value="Platinum"><span>Platinum</span></span></label>
+        </div>
+      </div>
+
+      <div class="filter-group">
+        <p class="filter-title">Category</p>
+        <div id="catSideFilters">
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="category" value="all" checked><span>All Jewellery</span></span><span class="filter-count" data-ccount="all">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="category" value="ring"><span>Rings</span></span><span class="filter-count" data-ccount="ring">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="category" value="necklace"><span>Necklaces</span></span><span class="filter-count" data-ccount="necklace">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="category" value="earrings"><span>Earrings</span></span><span class="filter-count" data-ccount="earrings">0</span></label>
+          <label class="filter-option"><span class="filter-option-left"><input type="radio" name="category" value="bracelet"><span>Bracelets</span></span><span class="filter-count" data-ccount="bracelet">0</span></label>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Product Grid -->
+    <section aria-label="Jewellery catalog">
+      <div class="catalog-header">
+        <div>
+          <h1 class="catalog-title">Virtual Try-On Jewellery</h1>
+          <p id="catalogCount" class="catalog-sub">Loading collection…</p>
+        </div>
+        <div class="sort-wrap">
+          <label for="sortSelect">Sort by:</label>
+          <select id="sortSelect">
+            <option value="featured">Featured</option>
+            <option value="newest">Newest First</option>
+            <option value="price_asc">Price: Low to High</option>
+            <option value="price_desc">Price: High to Low</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="productGrid" class="product-grid"></div>
+    </section>
+  </main>
+
+  <!-- Shopper Virtual Try-On Modal (Simple, clean, zero technical 3D jargon) -->
+  <div id="tryonModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tryonModalTitle" hidden>
+    <div class="modal-card tryon-modal">
+      <div class="modal-header">
+        <div>
+          <h2 id="tryonModalTitle" class="modal-title">Virtual Try-On</h2>
+          <div id="tryonModalSub" class="modal-sub">Try this design instantly</div>
+        </div>
+        <button id="btnCloseTryon" class="close-btn" aria-label="Close try-on">✕</button>
+      </div>
+
+      <div class="tryon-body">
+        <div class="tryon-stage-wrap">
+          <div class="tryon-mode-bar" role="tablist" aria-label="Try-on mode">
+            <button class="mode-tab active" data-trymode="preview">Preview</button>
+            <button class="mode-tab" data-trymode="photo">My Photo</button>
+            <button class="mode-tab" data-trymode="camera">Live Camera</button>
+          </div>
+
+          <div id="tryonPreviewHost" class="tryon-preview-host">
+            <img id="tryonPreviewImage" alt="Uploaded jewellery preview">
+          </div>
+          <canvas id="tryonCanvas" class="tryon-canvas-2d" width="1280" height="720" hidden></canvas>
+          <div id="tryonHint" class="tryon-hint">Uploaded jewellery preview · Switch to My Photo or Live Camera to try it on</div>
+        </div>
+
+        <aside class="tryon-side">
+          <div class="selected-product-card">
+            <img id="tryonProdImg" alt="Selected jewellery">
+            <div>
+              <div id="tryonProdName" class="sel-prod-name">—</div>
+              <div id="tryonProdPrice" class="sel-prod-price">—</div>
+              <div id="tryonProdMeta" class="sel-prod-meta">—</div>
+            </div>
+          </div>
+
+          <label class="file-pill-btn">
+            <span>Upload Your Hand / Face Photo</span>
+            <input id="tryonPhotoFile" type="file" accept="image/*">
+          </label>
+
+          <button id="btnTryonCamera" class="btn-subtle btn-block">Start Live Camera</button>
+
+          <div id="fingerGroup" class="control-group">
+            <label class="control-row" for="tryonFinger"><span>Select Finger</span></label>
+            <select id="tryonFinger">
+              <option value="thumb">Thumb</option>
+              <option value="index">Index finger</option>
+              <option value="middle">Middle finger</option>
+              <option value="ring" selected>Ring finger</option>
+              <option value="little">Little finger</option>
+            </select>
+          </div>
+
+          <div class="control-group">
+            <div class="control-row"><span>Size</span><strong id="tryonScaleVal">1.0×</strong></div>
+            <input id="tryonScale" type="range" min="0.5" max="2.0" step="0.02" value="1">
+          </div>
+
+          <div class="control-group">
+            <div class="control-row"><span>Adjust Left / Right</span><strong id="tryonDxVal">0</strong></div>
+            <input id="tryonDx" type="range" min="-1.2" max="1.2" step="0.02" value="0">
+          </div>
+
+          <div class="control-group">
+            <div class="control-row"><span>Adjust Up / Down</span><strong id="tryonDyVal">0</strong></div>
+            <input id="tryonDy" type="range" min="-1.2" max="1.2" step="0.02" value="0">
+          </div>
+
+          <button id="btnTryonReset" class="btn-subtle btn-block">Reset Position</button>
+
+          <div style="margin-top:auto;display:flex;flex-direction:column;gap:8px">
+            <button id="btnTryonCapture" class="btn-primary btn-block" style="padding:11px 16px">Save Try-On Photo</button>
+          </div>
+        </aside>
+      </div>
+
+      <div id="tryonStrip" class="tryon-strip" aria-label="Switch jewellery"></div>
+    </div>
+  </div>
+
+  <!-- Admin Panel Modal (Upload & Manage Jewellery — background processing stays inside Admin) -->
+  <div id="adminModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="adminModalTitle" hidden>
+    <div class="modal-card admin-modal">
+      <div class="modal-header">
+        <div>
+          <h2 id="adminModalTitle" class="modal-title">Admin — Jewellery Catalog</h2>
+          <div class="modal-sub">Upload jewellery photos; virtual try-on preparation runs silently in the background.</div>
+        </div>
+        <button id="btnCloseAdmin" class="close-btn" aria-label="Close admin panel">✕</button>
+      </div>
+
+      <div class="admin-body">
+        <form id="adminUploadForm" class="admin-form-pane">
+          <h3 id="adminFormHeading">Add New Jewellery</h3>
+
+          <div id="adminDropzone" class="admin-drop">
+            <input id="adminImageInput" type="file" accept="image/png,image/jpeg,image/webp" required>
+            <img id="adminPreviewImg" alt="Preview" hidden>
+            <div id="adminDropText">
+              <div style="font-weight:600;color:#0e5c5f">Click or drop jewellery image</div>
+              <div style="font-size:11px;color:#7c8d91;margin-top:2px">Plain white or transparent PNG/JPG/WebP works best</div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="adminName">Product Name *</label>
+            <input id="adminName" type="text" placeholder="e.g. Classic Ruby Diamond Ring" required>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="adminCategory">Category *</label>
+              <select id="adminCategory">
+                <option value="ring">Ring</option>
+                <option value="necklace">Necklace</option>
+                <option value="earrings">Earrings</option>
+                <option value="bracelet">Bracelet</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="adminMetal">Metal</label>
+              <select id="adminMetal">
+                <option value="Yellow Gold">Yellow Gold</option>
+                <option value="Rose Gold">Rose Gold</option>
+                <option value="White Gold">White Gold</option>
+                <option value="Platinum">Platinum</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="adminPrice">Selling Price (₹) *</label>
+              <input id="adminPrice" type="number" min="0" placeholder="45999" required>
+            </div>
+            <div class="field">
+              <label for="adminMrp">Original MRP (₹)</label>
+              <input id="adminMrp" type="number" min="0" placeholder="54999">
+            </div>
+          </div>
+
+          <div class="field-grid-2">
+            <div class="field">
+              <label for="adminWeight">Weight (grams)</label>
+              <input id="adminWeight" type="number" min="0.1" step="0.1" value="3.2">
+            </div>
+            <div class="field">
+              <label for="adminBadge">Badge Label</label>
+              <input id="adminBadge" type="text" value="SHIPS WITHIN 48 HOURS">
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="adminOffer">Offer Line</label>
+            <input id="adminOffer" type="text" value="100% OFF ON MAKING CHARGES">
+          </div>
+
+          <div class="field">
+            <label for="adminDesc">Short Description</label>
+            <textarea id="adminDesc" rows="2" placeholder="Optional product details…"></textarea>
+          </div>
+
+          <div class="admin-note">
+            Once uploaded, the item appears in the store immediately while background processing prepares it for Virtual Try-On.
+          </div>
+
+          <button id="btnAdminSubmit" type="submit" class="btn-primary btn-block" style="padding:11px 16px">
+            Publish Jewellery
+          </button>
+        </form>
+
+        <div class="admin-list-pane">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <h3>Catalog Items (<span id="adminCount">0</span>)</h3>
+            <button id="btnAdminRefresh" type="button" class="btn-xs">Refresh</button>
+          </div>
+          <div id="adminList" style="display:flex;flex-direction:column;gap:10px"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="./js/store.js"></script>
+</body>
+</html>
