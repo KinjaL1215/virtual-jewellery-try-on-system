@@ -213,7 +213,46 @@ $('#body').onclick=async()=>{$('#body').disabled=true;try{
 const video=$('video'),bg=$('#bg');
 function tryOn(on){trying=on;O.reset();O.enabled=!on;select(null);model.position.set(0,0,0);model.scale.setScalar(on?+$('#size').value:1);model.rotation.z=on?+$('#tilt').value:0;if(!on){video.srcObject?.getTracks().forEach(t=>t.stop());video.srcObject=null;video.hidden=bg.hidden=true}}
 $('#cam').onclick=async()=>{try{const s=await navigator.mediaDevices.getUserMedia({video:true});tryOn(false);video.srcObject=s;video.hidden=false;tryOn(true);say('Drag the piece into place.')}catch{say('Camera unavailable. Upload a photo instead.')}};
-$('#photo').onchange=e=>{const f=e.target.files[0];if(!f)return;tryOn(false);bg.src=URL.createObjectURL(f);bg.hidden=false;tryOn(true);say('Drag the piece into place.')};
+
+$('#photo').onchange = e => {
+  const f = e.target.files[0];
+
+  if (!f) return;
+
+  const allowedTypes = [
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+  ];
+
+  if (!allowedTypes.includes(f.type)) {
+    say('Please upload a JPG, PNG, or WebP image.');
+    e.target.value = '';
+    return;
+  }
+
+  if (f.size > 5 * 1024 * 1024) {
+    say('Image must be smaller than 5 MB.');
+    e.target.value = '';
+    return;
+  }
+
+  tryOn(false);
+
+  if (bg.dataset.objectUrl) {
+    URL.revokeObjectURL(bg.dataset.objectUrl);
+  }
+
+  const objectUrl = URL.createObjectURL(f);
+
+  bg.dataset.objectUrl = objectUrl;
+  bg.src = objectUrl;
+  bg.hidden = false;
+
+  tryOn(true);
+  say('Drag the piece into place.');
+};
+
 $('#stop').onclick=()=>tryOn(false);$('#size').oninput=e=>trying&&model.scale.setScalar(+e.target.value);$('#tilt').oninput=e=>trying&&(model.rotation.z=+e.target.value);
 new ResizeObserver(()=>{R.setSize(main.clientWidth,main.clientHeight,false);C.aspect=main.clientWidth/main.clientHeight;C.updateProjectionMatrix()}).observe(main);
 R.setAnimationLoop(t=>{model.traverse(o=>{if(o.isPoints)o.material.opacity=Math.max(0,Math.sin(t/350+o.userData.phase))**2});R.render(S,C)});

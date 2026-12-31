@@ -72,9 +72,49 @@ export async function reprocessProduct(id) {
 }
 
 export function resolveAssetUrl(path) {
-  if (!path) return '';
-  if (/^https?:\/\//i.test(path) || path.startsWith('data:') || path.startsWith('blob:')) return path;
-  return `${API_BASE}${path}`;
+  if (typeof path !== 'string' || !path.trim()) {
+    return '';
+  }
+
+  const value = path.trim();
+
+  // Reject unsafe characters and URL schemes.
+  if (/[\u0000-\u001F\u007F]/.test(value)) {
+    return '';
+  }
+
+  if (/^(javascript|data|blob|file|vbscript):/i.test(value)) {
+    return '';
+  }
+
+  // Reject protocol-relative URLs and backslash-based URL tricks.
+  if (value.startsWith('//') || value.includes('\\')) {
+    return '';
+  }
+
+  try {
+    const base = new URL(API_BASE || window.location.origin);
+    const resolved = new URL(value, base);
+
+    // Only HTTP and HTTPS are permitted.
+    if (!['http:', 'https:'].includes(resolved.protocol)) {
+      return '';
+    }
+
+    // Only allow the configured API origin or current website origin.
+    const allowedOrigins = new Set([
+      base.origin,
+      window.location.origin
+    ]);
+
+    if (!allowedOrigins.has(resolved.origin)) {
+      return '';
+    }
+
+    return resolved.href;
+  } catch {
+    return '';
+  }
 }
 
 export async function cutoutViaBackend(file, useAI = true) {

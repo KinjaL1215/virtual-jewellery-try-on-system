@@ -113,75 +113,167 @@ function filteredProducts() {
   return items;
 }
 
+
 function renderCatalog() {
   const items = filteredProducts();
-  countEl.textContent = `Showing ${items.length} of ${state.allProducts.length} designs`;
-  gridEl.innerHTML = '';
+
+  countEl.textContent =
+    `Showing ${items.length} of ${state.allProducts.length} designs`;
+
+  gridEl.replaceChildren();
 
   if (!items.length) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
-    empty.innerHTML = `
-      <h3>No jewellery matches your selection</h3>
-      <p>Try clearing filters or upload a new design from Admin Upload.</p>
-    `;
+
+    const heading = document.createElement('h3');
+    heading.textContent = 'No jewellery matches your selection';
+
+    const message = document.createElement('p');
+    message.textContent =
+      'Try clearing filters or upload a new design from Admin Upload.';
+
+    empty.append(heading, message);
     gridEl.appendChild(empty);
     return;
   }
 
   for (const item of items) {
     const saved = state.wishlist.has(item.id);
+
     const card = document.createElement('article');
     card.className = 'product-card';
 
-    const ratingBlock = item.reviews > 0
-      ? `<span class="rating-pill">${Number(item.rating || 5).toFixed(0)} <span class="star">★</span> (${item.reviews})</span>`
-      : '';
+    // Card media
+    const media = document.createElement('div');
+    media.className = 'card-media';
 
-    card.innerHTML = `
-      <div class="card-media">
-        <span class="card-badge"></span>
-        <button class="wish-btn ${saved ? 'saved' : ''}" type="button" aria-label="Save to wishlist">${saved ? '♥' : '♡'}</button>
-        <img src="${resolveAssetUrl(item.image_url)}" alt="" loading="lazy">
-        <button class="tryon-float-btn" type="button">✦ Try On</button>
-      </div>
-      <div class="card-body">
-        <div class="price-row">
-          <div class="price-group">
-            <span class="price-now">${formatINR(item.price)}</span>
-            ${item.original_price > item.price ? `<span class="price-old">${formatINR(item.original_price)}</span>` : ''}
-          </div>
-          ${ratingBlock}
-        </div>
-        <div class="offer-line"></div>
-        <div class="product-name"></div>
-        <div class="card-meta">
-          <span class="delivery-text"></span>
-          <button class="card-tryon-link" type="button">Try On →</button>
-        </div>
-      </div>
-    `;
+    const badge = document.createElement('span');
+    badge.className = 'card-badge';
+    badge.textContent = item.badge || 'SHIPS WITHIN 48 HOURS';
 
-    card.querySelector('.card-badge').textContent = item.badge || 'SHIPS WITHIN 48 HOURS';
-    card.querySelector('img').alt = item.name;
-    card.querySelector('.offer-line').textContent = item.discount_text || '100% OFF ON MAKING CHARGES';
-    const nameEl = card.querySelector('.product-name');
-    nameEl.textContent = item.name;
-    nameEl.title = item.name;
-    card.querySelector('.delivery-text').textContent = item.delivery_text || `${item.metal} · ${item.weight_g}g`;
+    const wishBtn = document.createElement('button');
+    wishBtn.className = 'wish-btn';
+    wishBtn.type = 'button';
+    wishBtn.setAttribute('aria-label', 'Save to wishlist');
+    wishBtn.textContent = saved ? '♥' : '♡';
 
-    const openTryOn = () => tryOnModal.open(item, state.allProducts);
-    card.querySelector('.card-media').addEventListener('click', e => {
+    if (saved) wishBtn.classList.add('saved');
+
+    const img = document.createElement('img');
+    img.alt = String(item.name ?? '');
+    img.loading = 'lazy';
+    img.src = resolveAssetUrl(item.image_url);
+
+    const tryonFloatBtn = document.createElement('button');
+    tryonFloatBtn.className = 'tryon-float-btn';
+    tryonFloatBtn.type = 'button';
+    tryonFloatBtn.textContent = '✦ Try On';
+
+    media.append(badge, wishBtn, img, tryonFloatBtn);
+
+    // Card body
+    const body = document.createElement('div');
+    body.className = 'card-body';
+
+    const priceRow = document.createElement('div');
+    priceRow.className = 'price-row';
+
+    const priceGroup = document.createElement('div');
+    priceGroup.className = 'price-group';
+
+    const currentPrice = document.createElement('span');
+    currentPrice.className = 'price-now';
+    currentPrice.textContent = formatINR(item.price);
+
+    priceGroup.appendChild(currentPrice);
+
+    if (Number(item.original_price) > Number(item.price)) {
+      const oldPrice = document.createElement('span');
+      oldPrice.className = 'price-old';
+      oldPrice.textContent = formatINR(item.original_price);
+      priceGroup.appendChild(oldPrice);
+    }
+
+    priceRow.appendChild(priceGroup);
+
+    if (Number(item.reviews) > 0) {
+      const rating = document.createElement('span');
+      rating.className = 'rating-pill';
+
+      const ratingValue = document.createElement('span');
+      const numericRating = Number(item.rating);
+      ratingValue.textContent = (
+        Number.isFinite(numericRating) && numericRating
+          ? numericRating
+          : 5
+      ).toFixed(0);
+
+      const star = document.createElement('span');
+      star.className = 'star';
+      star.textContent = '★';
+
+      const reviewCount = document.createElement('span');
+      reviewCount.textContent = ` (${Number(item.reviews)})`;
+
+      rating.append(ratingValue, ' ', star, reviewCount);
+      priceRow.appendChild(rating);
+    }
+
+    const offer = document.createElement('div');
+    offer.className = 'offer-line';
+    offer.textContent =
+      item.discount_text || '100% OFF ON MAKING CHARGES';
+
+    const name = document.createElement('div');
+    name.className = 'product-name';
+    name.textContent = String(item.name ?? '');
+    name.title = String(item.name ?? '');
+
+    const meta = document.createElement('div');
+    meta.className = 'card-meta';
+
+    const delivery = document.createElement('span');
+    delivery.className = 'delivery-text';
+    delivery.textContent =
+      item.delivery_text || `${item.metal || ''} · ${item.weight_g || 0}g`;
+
+    const tryonLink = document.createElement('button');
+    tryonLink.className = 'card-tryon-link';
+    tryonLink.type = 'button';
+    tryonLink.textContent = 'Try On →';
+
+    meta.append(delivery, tryonLink);
+    body.append(priceRow, offer, name, meta);
+    card.append(media, body);
+
+    // Try-on actions
+    const openTryOn = () => {
+      tryOnModal.open(item, state.allProducts);
+    };
+
+    media.addEventListener('click', e => {
       if (e.target.closest('.wish-btn')) return;
       openTryOn();
     });
-    card.querySelector('.card-tryon-link').addEventListener('click', openTryOn);
 
-    const wishBtn = card.querySelector('.wish-btn');
+    tryonFloatBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      openTryOn();
+    });
+
+    tryonLink.addEventListener('click', openTryOn);
+
+    // Wishlist action
     wishBtn.addEventListener('click', e => {
       e.stopPropagation();
-      if (state.wishlist.has(item.id)) state.wishlist.delete(item.id);
-      else state.wishlist.add(item.id);
+
+      if (state.wishlist.has(item.id)) {
+        state.wishlist.delete(item.id);
+      } else {
+        state.wishlist.add(item.id);
+      }
+
       saveWishlist();
       renderCatalog();
     });
@@ -189,6 +281,7 @@ function renderCatalog() {
     gridEl.appendChild(card);
   }
 }
+
 
 async function loadCatalog() {
   try {
@@ -235,12 +328,19 @@ function stopAdminPolling() {
   }
 }
 
+
 function renderAdminList() {
   adminCountEl.textContent = String(state.allProducts.length);
-  adminListEl.innerHTML = '';
+  adminListEl.replaceChildren();
+
+  const allowedStatuses = ['queued', 'processing', 'ready', 'failed'];
 
   for (const item of state.allProducts) {
-    const status = item.model_status || 'queued';
+    const rawStatus = String(item.model_status || 'queued');
+    const status = allowedStatuses.includes(rawStatus)
+      ? rawStatus
+      : 'queued';
+
     const statusLabel = status === 'ready'
       ? '3D Ready'
       : status === 'failed'
@@ -249,40 +349,76 @@ function renderAdminList() {
 
     const row = document.createElement('div');
     row.className = 'admin-item';
-    row.innerHTML = `
-      <img src="${resolveAssetUrl(item.image_url)}" alt="">
-      <div style="min-width:0">
-        <div class="admin-item-name"></div>
-        <div class="admin-item-meta">
-          <span>${formatINR(item.price)}</span>
-          <span>· ${item.category}</span>
-          <span>· ${item.weight_g}g</span>
-          <span class="status-tag ${status}">${statusLabel}</span>
-        </div>
-      </div>
-      <div class="admin-actions">
-        ${status === 'failed' ? '<button type="button" class="btn-xs btn-retry">Retry</button>' : ''}
-        <button type="button" class="btn-xs btn-try">Try On</button>
-        <button type="button" class="btn-xs btn-danger-xs btn-del">Delete</button>
-      </div>
-    `;
-    row.querySelector('.admin-item-name').textContent = item.name;
 
-    const retryBtn = row.querySelector('.btn-retry');
-    if (retryBtn) {
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = resolveAssetUrl(item.image_url);
+
+    const details = document.createElement('div');
+    details.style.minWidth = '0';
+
+    const name = document.createElement('div');
+    name.className = 'admin-item-name';
+    name.textContent = String(item.name ?? '');
+
+    const meta = document.createElement('div');
+    meta.className = 'admin-item-meta';
+
+    const price = document.createElement('span');
+    price.textContent = formatINR(item.price);
+
+    const category = document.createElement('span');
+    category.textContent = `· ${item.category ?? ''}`;
+
+    const weight = document.createElement('span');
+    weight.textContent = `· ${item.weight_g ?? 0}g`;
+
+    const statusTag = document.createElement('span');
+    statusTag.className = 'status-tag';
+    statusTag.classList.add(status);
+    statusTag.textContent = statusLabel;
+
+    meta.append(price, category, weight, statusTag);
+    details.append(name, meta);
+
+    const actions = document.createElement('div');
+    actions.className = 'admin-actions';
+
+    if (status === 'failed') {
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'btn-xs btn-retry';
+      retryBtn.textContent = 'Retry';
+
       retryBtn.addEventListener('click', async () => {
-        await reprocessProduct(item.id);
-        notify('Re-queued background 3D preparation.', 'info');
-        await loadCatalog();
+        try {
+          await reprocessProduct(item.id);
+          notify('Re-queued background 3D preparation.', 'info');
+          await loadCatalog();
+        } catch (err) {
+          notify(err.message, 'error');
+        }
       });
+
+      actions.appendChild(retryBtn);
     }
 
-    row.querySelector('.btn-try').addEventListener('click', () => {
+    const tryBtn = document.createElement('button');
+    tryBtn.type = 'button';
+    tryBtn.className = 'btn-xs btn-try';
+    tryBtn.textContent = 'Try On';
+
+    tryBtn.addEventListener('click', () => {
       closeAdminModal();
       tryOnModal.open(item, state.allProducts);
     });
 
-    row.querySelector('.btn-del').addEventListener('click', async () => {
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'btn-xs btn-danger-xs btn-del';
+    deleteBtn.textContent = 'Delete';
+
+    deleteBtn.addEventListener('click', async () => {
       try {
         await deleteProduct(item.id);
         notify('Removed from catalog.', 'info');
@@ -292,20 +428,59 @@ function renderAdminList() {
       }
     });
 
+    actions.append(tryBtn, deleteBtn);
+    row.append(img, details, actions);
+
     adminListEl.appendChild(row);
   }
 }
 
+
 function previewAdminFile(file) {
+  if (adminPreviewImg.dataset.objectUrl) {
+    URL.revokeObjectURL(adminPreviewImg.dataset.objectUrl);
+    delete adminPreviewImg.dataset.objectUrl;
+  }
+
   if (!file) {
+    adminPreviewImg.removeAttribute('src');
     adminPreviewImg.hidden = true;
     adminDropText.hidden = false;
     return;
   }
-  adminPreviewImg.src = URL.createObjectURL(file);
+
+  const allowedTypes = [
+    'image/jpeg',
+    'image/png',
+    'image/webp'
+  ];
+
+  if (!allowedTypes.includes(file.type)) {
+    adminImageInput.value = '';
+    adminPreviewImg.removeAttribute('src');
+    adminPreviewImg.hidden = true;
+    adminDropText.hidden = false;
+    notify('Only JPG, PNG and WebP images are allowed.', 'error');
+    return;
+  }
+
+  if (file.size > 5 * 1024 * 1024) {
+    adminImageInput.value = '';
+    adminPreviewImg.removeAttribute('src');
+    adminPreviewImg.hidden = true;
+    adminDropText.hidden = false;
+    notify('Image size must be below 5 MB.', 'error');
+    return;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+
+  adminPreviewImg.dataset.objectUrl = objectUrl;
+  adminPreviewImg.src = objectUrl;
   adminPreviewImg.hidden = false;
   adminDropText.hidden = true;
 }
+
 
 adminImageInput.addEventListener('change', e => {
   previewAdminFile(e.target.files?.[0]);

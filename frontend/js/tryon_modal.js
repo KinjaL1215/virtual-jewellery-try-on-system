@@ -93,34 +93,57 @@ export class ShopperTryOnModal {
     }
   }
 
-  _renderStrip(activeId) {
-    this.stripEl.innerHTML = '';
-    for (const item of this.products) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `strip-item${item.id === activeId ? ' active' : ''}`;
-      btn.innerHTML = `
-        <img src="${resolveAssetUrl(item.image_url)}" alt="">
-        <div>
-          <div class="strip-name"></div>
-          <div class="strip-price">${this.formatPrice(item.price)}</div>
-        </div>
-      `;
-      btn.querySelector('.strip-name').textContent = item.name;
-      btn.addEventListener('click', () => this.selectProduct(item));
-      this.stripEl.appendChild(btn);
+  
+_renderStrip(activeId) {
+  this.stripEl.replaceChildren();
+
+  for (const item of this.products) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'strip-item';
+
+    if (item.id === activeId) {
+      btn.classList.add('active');
     }
+
+    const img = document.createElement('img');
+    img.alt = '';
+
+    const imageUrl = resolveAssetUrl(item.image_url);
+    img.src = imageUrl;
+
+    const details = document.createElement('div');
+
+    const name = document.createElement('div');
+    name.className = 'strip-name';
+    name.textContent = String(item.name ?? '');
+
+    const price = document.createElement('div');
+    price.className = 'strip-price';
+    price.textContent = this.formatPrice(item.price);
+
+    details.append(name, price);
+    btn.append(img, details);
+
+    btn.addEventListener('click', () => {
+      this.selectProduct(item);
+    });
+
+    this.stripEl.appendChild(btn);
   }
+}
+
 
   async selectProduct(product) {
     this.activeProduct = product;
     this.memory.clear();
     this.detectedAnchors = [];
 
-    const uploadedUrl = resolveAssetUrl(product.image_url);
-    this.prodImg.src = uploadedUrl;
-    this.previewImg.src = uploadedUrl;
-    this.previewImg.alt = product.name;
+   const uploadedUrl = resolveAssetUrl(product.image_url);
+
+this.prodImg.src = uploadedUrl;
+this.previewImg.src = uploadedUrl;
+this.previewImg.alt = String(product.name ?? '');
 
     this.prodName.textContent = product.name;
     this.prodPrice.textContent = this.formatPrice(product.price);
