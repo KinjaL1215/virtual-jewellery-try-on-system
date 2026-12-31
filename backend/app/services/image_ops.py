@@ -633,7 +633,7 @@ def prepare_jewellery(
         raise ValueError("No jewellery found in that image. Try a plain or transparent background.")
 
     rotated_deg = 0.0
-    if mode in ("ring", "ringphoto", "bracelet"):
+    if mode in ("ring", "ringphoto"):
         angle_rad = straighten_angle(rgba) + math.radians(extra_turn_deg)
         if abs(angle_rad) > 0.07:
             rotated_deg = math.degrees(angle_rad)

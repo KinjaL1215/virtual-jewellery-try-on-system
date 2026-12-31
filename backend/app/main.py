@@ -437,7 +437,11 @@ def serve_index() -> Response:
     index = frontend / "index.html"
     if not index.is_file():
         return JSONResponse({"status": "api-only", "message": "Frontend directory not found."})
-    return FileResponse(index, media_type="text/html; charset=utf-8")
+    return FileResponse(
+        index,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-cache, must-revalidate"},
+    )
 
 
 @app.get("/{rel_path:path}")
@@ -471,4 +475,5 @@ def serve_frontend_file(rel_path: str) -> Response:
         ".onnx": "application/octet-stream",
     }
     media_type = mime_map.get(ext) or mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-    return FileResponse(target, media_type=media_type)
+    headers = {"Cache-Control": "no-cache, must-revalidate"} if ext in (".html", ".js", ".mjs", ".css") else {}
+    return FileResponse(target, media_type=media_type, headers=headers)
